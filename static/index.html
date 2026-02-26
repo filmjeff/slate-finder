@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Slate Finder</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #f5f5f7;
+      --sidebar: #2c2c2e;
+      --card: #ffffff;
+      --text: #1d1d1f;
+      --text-muted: #6e6e73;
+      --accent: #007aff;
+      --accent-hover: #0056b3;
+      --success: #34c759;
+      --error: #ff3b30;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    .app {
+      display: flex;
+      min-height: 100vh;
+    }
+    .sidebar {
+      width: 240px;
+      background: var(--sidebar);
+      color: #fff;
+      padding: 28px 20px;
+    }
+    .sidebar h1 {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.3px;
+      margin-bottom: 6px;
+    }
+    .sidebar p {
+      font-size: 12px;
+      color: rgba(255,255,255,0.65);
+      margin-bottom: 32px;
+    }
+    .steps {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .step {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.15);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+    }
+    .step.active .step-num { background: var(--accent); }
+    .step.done .step-num { background: var(--success); }
+    .step.active { background: rgba(255,255,255,0.08); }
+    .main {
+      flex: 1;
+      padding: 40px 48px;
+      max-width: 720px;
+    }
+    .card {
+      background: var(--card);
+      border-radius: 12px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+      padding: 28px;
+      margin-bottom: 24px;
+    }
+    .card h2 {
+      font-size: 17px;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+    .card p {
+      font-size: 14px;
+      color: var(--text-muted);
+      margin-bottom: 20px;
+    }
+    .drop-zone {
+      border: 2px dashed #d1d1d6;
+      border-radius: 10px;
+      padding: 40px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .drop-zone:hover, .drop-zone.dragover { border-color: var(--accent); background: rgba(0,122,255,0.04); }
+    .drop-zone.has-file { border-color: var(--success); background: rgba(52,199,89,0.06); }
+    .drop-zone .icon { font-size: 36px; margin-bottom: 12px; opacity: 0.6; }
+    .drop-zone .title { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+    .drop-zone .hint { font-size: 13px; color: var(--text-muted); }
+    .drop-zone.has-file .icon { opacity: 1; }
+    .drop-zone.has-file .title { color: var(--success); }
+    input[type="file"] { display: none; }
+    .options {
+      display: grid;
+      gap: 16px;
+      margin-top: 20px;
+    }
+    .option-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .option-row label { font-size: 14px; }
+    .option-row input[type="range"] {
+      width: 120px;
+      -webkit-appearance: none;
+      height: 6px;
+      background: #e5e5ea;
+      border-radius: 3px;
+    }
+    .option-row input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 18px;
+      height: 18px;
+      background: var(--accent);
+      border-radius: 50%;
+      cursor: pointer;
+    }
+    .option-row .value { font-size: 13px; color: var(--text-muted); min-width: 36px; text-align: right; }
+    .option-hint { font-size: 11px; color: #999; margin-top: -10px; line-height: 1.4; }
+    .btn {
+      background: var(--accent);
+      color: white;
+      border: none;
+      padding: 12px 24px;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s;
+      font-family: inherit;
+    }
+    .btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-secondary {
+      background: #e5e5ea;
+      color: var(--text);
+    }
+    .btn-secondary:hover:not(:disabled) { background: #d1d1d6; }
+    .btn-cancel {
+      background: #ff3b30;
+      margin-left: 8px;
+    }
+    .btn-cancel:hover:not(:disabled) { background: #d63028; }
+    .log-area {
+      background: #1d1d1f;
+      color: #e5e5e7;
+      border-radius: 8px;
+      padding: 16px;
+      font-family: "SF Mono", "Monaco", "Menlo", monospace;
+      font-size: 12px;
+      max-height: 200px;
+      overflow-y: auto;
+      margin-top: 16px;
+    }
+    .log-line { margin-bottom: 4px; }
+    .log-line.success { color: #34c759; }
+    .log-line.error { color: #ff3b30; }
+    .status-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .status-dot.running { background: #ff9500; animation: pulse 1s infinite; }
+    .status-dot.done { background: var(--success); }
+    .status-detail {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+    .progress-bar-bg {
+      width: 100%;
+      height: 4px;
+      background: #e5e5ea;
+      border-radius: 2px;
+      margin-top: 10px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 2px;
+      transition: width 0.3s ease;
+      width: 0%;
+    }
+    .log-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .btn-small {
+      font-family: inherit;
+      font-size: 12px;
+      padding: 5px 12px;
+      border-radius: 6px;
+      border: 1px solid #d1d1d6;
+      background: #f5f5f7;
+      color: var(--text);
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn-small:hover { background: #e5e5ea; }
+    .btn-small.copied {
+      background: var(--success);
+      color: #fff;
+      border-color: var(--success);
+    }
+    @keyframes pulse { 50% { opacity: 0.5; } }
+    .footer-note {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 32px;
+    }
+    .footer-note a { color: var(--accent); }
+    .btn-link { background: none; border: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0; }
+    .btn-link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <h1>Slate Finder</h1>
+      <p>Detect slate claps and add markers to your FCPXML — no duplicate clips.</p>
+      <nav class="steps">
+        <div class="step active" id="step1">
+          <span class="step-num">1</span>
+          <span>Select FCPXML</span>
+        </div>
+        <div class="step" id="step2">
+          <span class="step-num">2</span>
+          <span>Configure</span>
+        </div>
+        <div class="step" id="step3">
+          <span class="step-num">3</span>
+          <span>Run & Download</span>
+        </div>
+      </nav>
+    </aside>
+    <main class="main">
+      <div class="card">
+        <h2>Step 1 — Export from Final Cut Pro</h2>
+        <p>Export your project as XML from Final Cut Pro (File → Export XML). Drop a .fcpxml file or use <strong>Select .fcpxmld folder</strong> for package projects.</p>
+        <div class="drop-zone" id="dropZone">
+          <input type="file" id="fileInput" accept=".fcpxml,.xml,.fcpxmld,.zip,application/xml">
+          <input type="file" id="folderInput" webkitdirectory directory style="display:none">
+          <div class="icon">📄</div>
+          <div class="title" id="dropTitle">Drop FCPXML or select .fcpxmld folder</div>
+          <div class="hint" id="dropHint">or click to browse · <button type="button" class="btn-link" id="folderBtn">Select .fcpxmld folder</button></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Step 2 — Options</h2>
+        <p>Adjust detection sensitivity if needed.</p>
+        <div class="options">
+          <div class="option-row">
+            <label>Detection method</label>
+            <select id="detectMethod" style="font-size:13px;padding:4px 8px;border-radius:6px;border:1px solid #ccc;background:#fff;">
+              <option value="both" selected>Both (recommended)</option>
+              <option value="audio">Audio only</option>
+              <option value="visual">Visual only</option>
+            </select>
+          </div>
+          <div class="option-hint" id="methodHint">Runs audio clap detection and visual frame analysis together for best accuracy. Catches slates in both close-ups and wide shots.</div>
+          <div class="option-row">
+            <label>Head slate window</label>
+            <span><input type="range" id="headSeconds" min="5" max="30" step="1" value="15"><span class="value" id="headVal">15</span>s</span>
+          </div>
+          <div class="option-hint">How many seconds from the start of each clip to search for a head slate. Most slates happen in the first 5-10 seconds.</div>
+          <div class="option-row">
+            <label>Tail slate window</label>
+            <span><input type="range" id="tailSeconds" min="0" max="20" step="1" value="0"><span class="value" id="tailVal">0</span>s</span>
+          </div>
+          <div class="option-hint">How many seconds from the end of each clip to search for a tail slate. Set to 0 to disable tail detection.</div>
+          <div class="option-row">
+            <label>Detection threshold</label>
+            <span><input type="range" id="thresholdStd" min="1.5" max="6" step="0.5" value="3"><span class="value" id="threshVal">3.0</span></span>
+          </div>
+          <div class="option-hint">How strong a signal must be to count as a slate. Higher = fewer false positives but may miss soft claps. Lower = more sensitive but may flag non-slate sounds.</div>
+          <div class="option-row">
+            <label>Parallel workers</label>
+            <span><input type="range" id="workers" min="1" max="8" step="1" value="2"><span class="value" id="workersVal">2</span></span>
+          </div>
+          <div class="option-hint">Number of clips to process at the same time. Higher = faster but uses more CPU/RAM. Lower this if your system slows to a crawl.</div>
+          <div class="option-row">
+            <label>Read scene/take (OCR) <span style="background:#ff9500;color:#fff;font-size:10px;font-weight:700;padding:1px 5px;border-radius:4px;margin-left:4px;vertical-align:middle;">EXPERIMENTAL</span></label>
+            <input type="checkbox" id="readMetadata">
+          </div>
+          <div class="option-hint">Reads scene and take numbers from the clapperboard. Uses AI Vision API (best, needs key), Apple Vision (local Mac), or EasyOCR (fallback) — in that order.</div>
+          <div class="option-row" id="apiKeyRow" style="display:none">
+            <label>OpenAI API key <span style="font-weight:400;color:var(--text-muted);font-size:11px;">(optional)</span></label>
+            <input type="password" id="apiKey" placeholder="sk-…" autocomplete="off" style="font-size:12px;padding:5px 8px;border-radius:6px;border:1px solid #ccc;background:#fff;width:220px;font-family:'SF Mono','Monaco','Menlo',monospace;">
+          </div>
+          <div class="option-hint" id="apiKeyHint" style="display:none">For best accuracy, enter an <a href="https://platform.openai.com/api-keys" target="_blank">OpenAI API key</a>. Uses GPT-4o-mini vision (~$0.01/clip). Without a key, falls back to local OCR. Key is never stored.</div>
+          <div class="option-row">
+            <label>Reject ranges (Action/Cut) <span style="background:#ff9500;color:#fff;font-size:10px;font-weight:700;padding:1px 5px;border-radius:4px;margin-left:4px;vertical-align:middle;">EXPERIMENTAL</span></label>
+            <input type="checkbox" id="rejectRanges">
+          </div>
+          <div class="option-hint">Uses speech recognition (Whisper) to detect when "Action" and "Cut" are called. Marks everything <strong>before</strong> Action and <strong>after</strong> Cut as <em>Rejected</em> in FCP. <strong>Results may be inconsistent</strong> — works best when Action/Cut are spoken clearly and loudly. First run downloads the model (~140 MB).</div>
+          <div class="option-row" id="whisperModelRow" style="display:none">
+            <label>Whisper model</label>
+            <select id="whisperModel" style="font-size:13px;padding:4px 8px;border-radius:6px;border:1px solid #ccc;background:#fff;">
+              <option value="tiny">Tiny (fastest, less accurate)</option>
+              <option value="base" selected>Base (recommended)</option>
+              <option value="small">Small (most accurate, slower)</option>
+            </select>
+          </div>
+          <div class="option-hint" id="whisperModelHint" style="display:none">Larger models are more accurate in noisy on-set audio but take longer to process.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Step 3 — Run Pipeline</h2>
+        <p>Scan your footage for slate claps and add markers to existing clips.</p>
+        <button class="btn" id="runBtn" disabled>Run Slate Finder</button>
+        <button class="btn btn-cancel" id="cancelBtn" style="display:none">Cancel</button>
+        <div class="status-bar">
+          <span class="status-dot" id="statusDot"></span>
+          <span id="statusText">Waiting for file...</span>
+        </div>
+        <div class="progress-bar-bg" id="progressBarBg" style="display:none">
+          <div class="progress-bar-fill" id="progressBarFill"></div>
+        </div>
+        <div class="status-detail" id="statusDetail"></div>
+        <div class="log-area" id="logArea" style="display:none"></div>
+        <div class="log-actions" id="logActions" style="display:none">
+          <button class="btn-small" id="copyLogsBtn">Copy Logs</button>
+          <button class="btn-small" id="saveLogsBtn">Save as .txt</button>
+        </div>
+      </div>
+
+      <p class="footer-note">Media paths in your FCPXML must point to files this computer can read. Use <code>--media-root</code> with the CLI if paths are relative.</p>
+    </main>
+  </div>
+  <script>
+    const dropZone = document.getElementById("dropZone");
+    const fileInput = document.getElementById("fileInput");
+    const folderInput = document.getElementById("folderInput");
+    const dropTitle = document.getElementById("dropTitle");
+    const dropHint = document.getElementById("dropHint");
+    const runBtn = document.getElementById("runBtn");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const statusDetail = document.getElementById("statusDetail");
+    const progressBarBg = document.getElementById("progressBarBg");
+    const progressBarFill = document.getElementById("progressBarFill");
+    const logArea = document.getElementById("logArea");
+    const logActions = document.getElementById("logActions");
+    const copyLogsBtn = document.getElementById("copyLogsBtn");
+    const saveLogsBtn = document.getElementById("saveLogsBtn");
+
+    let logMessages = [];
+    let abortController = null;
+    let maxClipProgress = 0;
+    const cancelBtn = document.getElementById("cancelBtn");
+
+    let selectedFile = null;
+    let selectedDisplayName = null;
+
+    dropZone.addEventListener("click", (e) => {
+      if (e.target.id === "folderBtn") return;
+      fileInput.click();
+    });
+    document.getElementById("folderBtn").addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if ("showDirectoryPicker" in window) {
+        try {
+          const dir = await showDirectoryPicker();
+          const handle = await dir.getFileHandle("Info.fcpxml");
+          const file = await handle.getFile();
+          setFile(file, dir.name);
+          return;
+        } catch (err) {
+          if (err.name !== "AbortError") {
+            alert("No Info.fcpxml found in that folder. Select the .fcpxmld package (the one that appears as a single document in Finder).");
+          }
+          return;
+        }
+      }
+      folderInput.value = "";
+      folderInput.click();
+    });
+    folderInput.addEventListener("change", (e) => {
+      const files = e.target.files;
+      if (!files || files.length === 0) return;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (f.name === "Info.fcpxml" || (f.webkitRelativePath && (f.webkitRelativePath.endsWith("/Info.fcpxml") || f.webkitRelativePath === "Info.fcpxml"))) {
+          setFile(f);
+          return;
+        }
+      }
+      alert("No Info.fcpxml found in the selected folder. Make sure you selected the .fcpxmld package (the folder that appears as a single document in Finder).");
+    });
+    dropZone.addEventListener("dragover", (e) => { e.preventDefault(); dropZone.classList.add("dragover"); });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+    dropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      const items = e.dataTransfer.items;
+      if (items && items.length > 0) {
+        const item = items[0];
+        const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+        if (entry && entry.isDirectory) {
+          const dirReader = entry.createReader();
+          dirReader.readEntries(function(entries) {
+            for (const ent of entries) {
+              if (ent.name === "Info.fcpxml") {
+                ent.file(function(f) { setFile(f); });
+                return;
+              }
+            }
+            alert("No Info.fcpxml found. Use 'Select .fcpxmld folder' to choose the package.");
+          });
+          return;
+        }
+      }
+      const files = e.dataTransfer.files;
+      if (files && files.length > 0) {
+        const f = files[0];
+        const n = f.name.toLowerCase();
+        if (n.endsWith(".fcpxml") || n.endsWith(".xml") || n.endsWith(".fcpxmld.zip") || n.endsWith(".zip")) setFile(f);
+        else if (n.endsWith(".fcpxmld"))
+          alert("Drag & drop of .fcpxmld doesn't work in this browser. Use 'Select .fcpxmld folder' or compress it as .fcpxmld.zip first.");
+      }
+    });
+    fileInput.addEventListener("change", (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const n = f.name.toLowerCase();
+      if (n.endsWith(".fcpxmld") && !n.endsWith(".zip")) {
+        alert("Selecting .fcpxmld as a file doesn't work in browsers.\n\nUse 'Select .fcpxmld folder' or compress the project as .fcpxmld.zip and drop that instead.");
+        fileInput.value = "";
+        return;
+      }
+      setFile(f);
+    });
+
+    function setFile(f, displayName) {
+      selectedFile = f;
+      selectedDisplayName = displayName || (f.webkitRelativePath ? f.webkitRelativePath.split("/")[0].replace(/\.fcpxmld$/i, "") : f.name.replace(/\.(fcpxml|xml|zip)$/gi, "").replace(/\.fcpxmld$/i, ""));
+      dropZone.classList.add("has-file");
+      dropTitle.textContent = selectedDisplayName || f.name;
+      dropHint.textContent = (f.size / 1024).toFixed(1) + " KB";
+      runBtn.disabled = false;
+      document.getElementById("step1").classList.add("done");
+      document.getElementById("step2").classList.add("active");
+    }
+
+    const methodHints = {
+      both: "Runs audio clap detection and visual frame analysis together for best accuracy. Catches slates in both close-ups and wide shots.",
+      audio: "Listens for the sharp clap sound of the clapperboard closing. Fast, but misses MOS (silent) takes.",
+      visual: "Analyzes video frames to detect the sudden visual change of the sticks closing. Works without audio but slower.",
+    };
+    document.getElementById("detectMethod").addEventListener("change", (e) => {
+      document.getElementById("methodHint").textContent = methodHints[e.target.value] || "";
+    });
+    document.getElementById("headSeconds").addEventListener("input", (e) => {
+      document.getElementById("headVal").textContent = e.target.value;
+    });
+    document.getElementById("tailSeconds").addEventListener("input", (e) => {
+      document.getElementById("tailVal").textContent = e.target.value;
+    });
+    document.getElementById("thresholdStd").addEventListener("input", (e) => {
+      document.getElementById("threshVal").textContent = e.target.value;
+    });
+    document.getElementById("workers").addEventListener("input", (e) => {
+      document.getElementById("workersVal").textContent = e.target.value;
+    });
+    document.getElementById("readMetadata").addEventListener("change", (e) => {
+      document.getElementById("apiKeyRow").style.display = e.target.checked ? "flex" : "none";
+      document.getElementById("apiKeyHint").style.display = e.target.checked ? "block" : "none";
+    });
+    document.getElementById("rejectRanges").addEventListener("change", (e) => {
+      document.getElementById("whisperModelRow").style.display = e.target.checked ? "flex" : "none";
+      document.getElementById("whisperModelHint").style.display = e.target.checked ? "block" : "none";
+    });
+
+    function addLog(msg, cls) {
+      logMessages.push(msg);
+      const div = document.createElement("div");
+      div.className = "log-line " + (cls || "");
+      div.textContent = msg;
+      logArea.appendChild(div);
+      logArea.scrollTop = logArea.scrollHeight;
+    }
+
+    function showLogActions() {
+      if (logMessages.length > 0) logActions.style.display = "flex";
+    }
+
+    copyLogsBtn.addEventListener("click", () => {
+      navigator.clipboard.writeText(logMessages.join("\n")).then(() => {
+        copyLogsBtn.textContent = "Copied!";
+        copyLogsBtn.classList.add("copied");
+        setTimeout(() => {
+          copyLogsBtn.textContent = "Copy Logs";
+          copyLogsBtn.classList.remove("copied");
+        }, 2000);
+      });
+    });
+
+    saveLogsBtn.addEventListener("click", () => {
+      const text = logMessages.join("\n");
+      const blob = new Blob([text], { type: "text/plain" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = (selectedDisplayName || "slate-finder") + "_log.txt";
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+
+    function updateProgress(msg) {
+      // Reset progress when starting speech/reject phase so counter goes 1..N again
+      if (msg.includes("[SPEECH] Scanning")) {
+        maxClipProgress = 0;
+      }
+      const prog = msg.match(/\((\d+)\/(\d+)\)/);
+      if (prog) {
+        const cur = parseInt(prog[1], 10);
+        const total = parseInt(prog[2], 10);
+        maxClipProgress = Math.max(maxClipProgress, cur);
+        const pct = Math.round((maxClipProgress / total) * 100);
+        progressBarBg.style.display = "block";
+        progressBarFill.style.width = pct + "%";
+        statusText.textContent = "Clip " + maxClipProgress + " of " + total;
+      }
+
+      if (msg.includes("[DETECT]") && prog) {
+        const name = msg.replace(/.*\)\s*/, "").replace(/^Scanning\s*/, "").replace(/\.\.\.$/, "").trim();
+        if (name) statusDetail.textContent = name;
+      } else if (msg.includes("[OCR]")) {
+        statusDetail.textContent = "Reading slate (OCR)…";
+      } else if (msg.includes("[SPEECH]") || msg.includes("[REJECT]")) {
+        statusDetail.textContent = "Detecting speech (Action/Cut)…";
+      } else if (msg.includes("[REVIEW]")) {
+        statusDetail.textContent = "AI reviewing results…";
+      } else if (msg.includes("[EMIT]")) {
+        statusDetail.textContent = "Adding markers…";
+      } else if (msg.includes("[DONE]") && msg.includes("Writing")) {
+        statusText.textContent = "Writing output…";
+        progressBarFill.style.width = "100%";
+        statusDetail.textContent = "";
+      }
+    }
+
+    cancelBtn.addEventListener("click", () => {
+      if (abortController) {
+        abortController.abort();
+        abortController = null;
+      }
+    });
+
+    runBtn.addEventListener("click", async () => {
+      if (!selectedFile) return;
+      runBtn.disabled = true;
+      cancelBtn.style.display = "inline-block";
+      abortController = new AbortController();
+      statusDot.className = "status-dot running";
+      statusText.textContent = "Uploading…";
+      statusDetail.textContent = "";
+      progressBarBg.style.display = "none";
+      progressBarFill.style.width = "0%";
+      logArea.style.display = "block";
+      logArea.innerHTML = "";
+      logActions.style.display = "none";
+      logMessages = [];
+      maxClipProgress = 0;
+      document.getElementById("step2").classList.remove("active");
+      document.getElementById("step2").classList.add("done");
+      document.getElementById("step3").classList.add("active");
+
+      const form = new FormData();
+      form.append("fcpxml", selectedFile);
+      form.append("output_name", selectedDisplayName || selectedFile.name.replace(/\.(fcpxml|xml|zip)$/gi, "").replace(/\.fcpxmld$/i, "") || "output");
+      form.append("method", document.getElementById("detectMethod").value);
+      form.append("head_seconds", document.getElementById("headSeconds").value);
+      form.append("tail_seconds", document.getElementById("tailSeconds").value);
+      form.append("threshold_std", document.getElementById("thresholdStd").value);
+      form.append("read_metadata", document.getElementById("readMetadata").checked);
+      form.append("api_key", document.getElementById("apiKey").value.trim());
+      form.append("reject_ranges", document.getElementById("rejectRanges").checked);
+      form.append("whisper_model", document.getElementById("whisperModel").value);
+      form.append("workers", document.getElementById("workers").value);
+
+      try {
+        const res = await fetch("/process", { method: "POST", body: form, signal: abortController.signal });
+
+        const ct = res.headers.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          const data = await res.json();
+          addLog("Error: " + (data.error || "Request failed"), "error");
+          statusDot.className = "status-dot";
+          statusText.textContent = "Failed";
+          statusDetail.textContent = "";
+          showLogActions();
+          runBtn.disabled = false;
+          cancelBtn.style.display = "none";
+          return;
+        }
+
+        statusText.textContent = "Processing…";
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let resultData = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop();
+          for (const part of parts) {
+            for (const line of part.split("\n")) {
+              if (!line.startsWith("data: ")) continue;
+              let event;
+              try { event = JSON.parse(line.substring(6)); } catch { continue; }
+
+              if (event.type === "log") {
+                const cls = event.msg.includes("[ERROR]") ? "error"
+                          : event.msg.includes("[DONE]") ? "success" : "";
+                addLog(event.msg, cls);
+                updateProgress(event.msg);
+              } else if (event.type === "result") {
+                resultData = event;
+              } else if (event.type === "error") {
+                addLog("Error: " + event.msg, "error");
+              }
+            }
+          }
+        }
+
+        if (resultData) {
+          addLog("Done. " + (resultData.markers_count || 0) + " marker(s) added.", "success");
+          statusDot.className = "status-dot done";
+          statusText.textContent = (resultData.markers_count || 0) + " marker(s) added — downloading";
+          statusDetail.textContent = "";
+          progressBarFill.style.width = "100%";
+          document.getElementById("step3").classList.add("done");
+
+          const blob = new Blob([resultData.fcpxml], { type: "application/xml" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = resultData.filename || "markers_output.fcpxml";
+          a.click();
+          URL.revokeObjectURL(a.href);
+          showLogActions();
+        } else {
+          statusDot.className = "status-dot";
+          statusText.textContent = "No result received";
+          statusDetail.textContent = "";
+          showLogActions();
+        }
+      } catch (err) {
+        if (err.name === "AbortError") {
+          addLog("Cancelled by user.", "error");
+          statusDot.className = "status-dot";
+          statusText.textContent = "Cancelled";
+          statusDetail.textContent = "";
+          showLogActions();
+        } else {
+          addLog(err.message, "error");
+          statusDot.className = "status-dot";
+          statusText.textContent = "Error — is the server running?";
+          statusDetail.textContent = "";
+          showLogActions();
+        }
+      }
+      runBtn.disabled = false;
+      cancelBtn.style.display = "none";
+      abortController = null;
+    });
+  </script>
+</body>
+</html>
