@@ -40,3 +40,7 @@ Thumbs.db
 !static/
 .env.local
 *.key
+
+# Distribution build of the Final Cut extension
+extension/backend/
+extension/backend-cache/

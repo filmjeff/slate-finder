@@ -90,3 +90,54 @@ For visual slate detection (instead of/in addition to audio), you can train or u
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+
+## Final Cut Pro Workflow Extension
+
+`extension/` contains a panel that runs inside Final Cut Pro (Window ▸ Extensions ▸ Slate Finder), so there is no export / browser / re-import round trip.
+
+```bash
+cd extension
+./build.sh
+```
+
+This builds `extension/build/Slate Finder.app` and registers the extension. Restart Final Cut Pro the first time.
+
+- **Slate Finder.app** is the companion app. It starts `run_server.py` (no browser) and must stay running; the panel's **Start Server** button opens it for you.
+- **The panel** is sandboxed and does no analysis itself. Drag clips or an event from the Final Cut browser onto it; it posts their FCPXML to the local server and shows the log. The slate, "Action" and "Cut" are located automatically (no search window to set).
+- **Results** are saved to `~/Movies/Slate Finder/` and imported into the library and event the clips came from (found by matching the media in the open libraries), in the copy of Final Cut Pro the panel is running in. Untick *Import the result automatically* to drag the result chip onto an event yourself instead.
+
+**Slate reader.** The panel's *Slate reader* menu chooses who reads the slate:
+
+- **Apple Vision** — on this Mac, free, no key. Weak on handwritten slates.
+- **Claude** — needs an Anthropic API key (`slate_finder/claude_reader.py`, model `claude-opus-5-5`). Also reports when no slate is in the frame.
+- **OpenAI** — needs an OpenAI API key (the original GPT-4o-mini backend, plus its batch review).
+
+Keys are typed into the panel and stored in the login Keychain, one per provider; they are sent only to the local server, which passes them to the provider. If a call fails, the clip falls back to Apple Vision.
+
+Requires Xcode and Apple's Workflow Extension SDK.
+
+### Resets within a take
+
+*When a take resets* chooses what happens: **Do nothing** (resets are not looked for), **Add a marker**, or **Reject between the reset and the restart** (marker plus a reject range over the dead time). For the last two, the whole clip is transcribed (clips up to 20 minutes) to find restarts where the camera kept rolling:
+
+- **"Action" called again** → marker `Reset: Action called again`. If a reset call ("reset", "back to one", "going again", "still rolling") was heard before it, the stretch from that call to the new "Action" is rejected.
+- **Dialogue repeating** (the same run of five or more words, at least 8 seconds later) → marker `Reset? Dialogue repeats`. In reject mode the dead time runs from the reset call, or an actor stopping themselves ("I'm sorry", "my bad"), to one second before the restart. If nothing of the kind was heard, it runs from where the talking stopped before the restart.
+- Earlier attempts are never rejected, only the gap between them.
+
+### Scene / take correction
+
+Slate readings are repaired toward `<scene number><setup letter>` / `<take>` (e.g. `1ŽĞ` → `12G`), then checked against the clip and file name. When the name reads as scene-take (`12G-3`), it fills gaps, fixes look-alike misreads (`126` → `12G`) and wins outright conflicts, with a warning in the log.
+
+### Sending Slate Finder to someone else
+
+The development build runs this folder with the Mac's own Python and Homebrew's ffmpeg, so it only works here. A distribution build carries its own engine instead (Apple silicon only):
+
+```bash
+cd extension
+./bundle_backend.sh   # once: standalone Python + packages, and an LGPL ffmpeg built from source
+./release.sh          # build, sign with the Developer ID, package → dist/Slate Finder.dmg
+```
+
+`release.sh` notarizes the disk image when a `slate-finder-notary` keychain profile exists (see the top of the script for the one-time `notarytool store-credentials` command). Without notarization other Macs will refuse to open it.
+
+The recipient drags Slate Finder to Applications, opens it once, and finds it in Final Cut Pro under Window ▸ Extensions. The speech model (about 140 MB for Base) downloads the first time a clip is processed. `./build.sh` on its own goes back to the development build.

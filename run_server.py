@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the Slate Finder app — opens a Mac-style UI in your browser."""
 
+import os
 import sys
 import threading
 import webbrowser
@@ -41,8 +42,13 @@ if __name__ == "__main__":
     else:
         print("whisper: not found (reject ranges disabled)")
         print("  Install: pip3 install openai-whisper")
-    print("Opening http://127.0.0.1:5050 in your browser.")
-    print("(If it doesn't open, go there manually.)")
+    # The Final Cut workflow extension's companion app starts the server
+    # headless; the panel inside Final Cut is the UI in that case.
+    if os.environ.get("SLATE_FINDER_NO_BROWSER") == "1":
+        print("Serving on http://127.0.0.1:5050 (no browser).")
+    else:
+        print("Opening http://127.0.0.1:5050 in your browser.")
+        print("(If it doesn't open, go there manually.)")
+        threading.Timer(1.0, open_browser).start()
     print()
-    threading.Timer(1.0, open_browser).start()
     app.run(host="127.0.0.1", port=5050, debug=False, use_reloader=False)

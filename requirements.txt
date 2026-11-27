@@ -24,6 +24,8 @@ openai-whisper>=20240930
 # OCR slate reading (scene/take from clapperboard)
 # Best accuracy — requires OpenAI API key:
 openai>=1.0.0
+# Claude vision (reads handwritten slates) — requires Anthropic API key:
+anthropic
 # Local on macOS (Apple Vision framework):
 pyobjc-framework-Vision>=10.0; sys_platform == "darwin"
 # Fallback (deep-learning OCR):
