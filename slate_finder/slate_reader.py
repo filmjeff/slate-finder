@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Set, Tuple
@@ -43,19 +44,191 @@ class SlateInfo:
         return bool(self.scene or self.take)
 
 
-# Pattern for clip names like "1B-1", "2A-3", "1-4" (scene-take)
-_CLIP_NAME_SCENE_TAKE_RE = re.compile(r"^(\d+[A-Za-z]*)-(\d+)")
+# ── Slating conventions ──────────────────────────────────────────────
+#
+# Film productions slate as <scene number><setup letter> / <take>: scene 12,
+# setup G, take 3 is written "12G" and "3", and the file is commonly named
+# "12G-3".  Knowing that shape lets us repair typical OCR slips (a letter read
+# as the digit it resembles, or the reverse) and reject values that cannot be
+# a scene or a take at all.
+
+# Clip / file names like "12G-3", "1B_1", "2A 3", "Sc12G-T3".
+_CLIP_NAME_SCENE_TAKE_RE = re.compile(
+    r"^\s*(?:SC(?:ENE)?\.?\s*)?(\d{1,3}[A-Za-z]{0,2})\s*[-_ ]\s*(?:TAKE|TK|T)?\s*(\d{1,3})(?!\d)",
+    re.IGNORECASE,
+)
+_SCENE_RE = re.compile(r"^(\d{1,3})([A-Z]{0,2})$")
+_TAKE_RE = re.compile(r"^\d{1,3}[A-Z]{0,2}$")
+
+# Letters OCR commonly returns where the slate has a digit.
+_LETTER_TO_DIGIT = {
+    "O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|": "1", "!": "1",
+    "Z": "2", "S": "5", "G": "6", "B": "8",
+}
+# Characters that are routinely mistaken for one another, as groups.
+_CONFUSABLE_GROUPS = ["0ODQ", "1IL|!", "2Z", "5S", "6G", "8B"]
+_CONFUSABLE_CLASS = {c: i for i, group in enumerate(_CONFUSABLE_GROUPS) for c in group}
+
+
+def _clean_field(value: str) -> str:
+    """Uppercase, strip accents (OCR invents them: "1ŽĞ") and surrounding junk."""
+    text = unicodedata.normalize("NFKD", value or "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return text.upper().strip(" \t.:;,#=-_'\"")
+
+
+def _conventional_setup(letters: str) -> bool:
+    """Setup letters run A…Z, then AA, AB… (or AA, BB…). "ZG" is not one."""
+    if len(letters) < 2:
+        return True
+    return letters[0] == letters[1] or letters[0] in "AB"
+
+
+def normalize_scene(value: str) -> str:
+    """Repair an OCR'd scene value toward ``<number><setup letter>``.
+
+    Returns the corrected value, or the cleaned input unchanged when it does
+    not look like a conventional scene at all (e.g. "R12A", "INSERT").
+    """
+    text = re.sub(r"[\s\-_.]", "", _clean_field(value))
+    if not text or len(text) > 5:
+        return _clean_field(value)
+
+    best: Optional[Tuple[int, str]] = None
+    for n_letters in (0, 1, 2):
+        if n_letters >= len(text):
+            continue
+        number, setup = (text[:-n_letters], text[-n_letters:]) if n_letters else (text, "")
+        if len(number) > 3 or not setup.isalpha() and setup:
+            continue
+        if not any(c.isdigit() for c in number):
+            continue
+        cost = 0
+        digits = ""
+        for c in number:
+            if c.isdigit():
+                digits += c
+            elif c in _LETTER_TO_DIGIT:
+                digits += _LETTER_TO_DIGIT[c]
+                cost += 1
+            else:
+                digits = ""
+                break
+        if not digits:
+            continue
+        if not _conventional_setup(setup):
+            cost += 2
+        # "I" and "O" are skipped as setup letters precisely because they look
+        # like 1 and 0, so a lone trailing I/O is far more likely a digit.
+        if setup in ("I", "O") and len(digits) < 3:
+            cost += 2
+        candidate = digits + setup
+        if best is None or cost < best[0]:
+            best = (cost, candidate)
+    return best[1] if best else _clean_field(value)
+
+
+def normalize_take(value: str) -> str:
+    """Repair an OCR'd take toward a number; blank if it cannot be a take."""
+    text = re.sub(r"^(?:TAKE|TK)\s*", "", _clean_field(value))
+    text = re.sub(r"[\s\-_.]", "", text)
+    if not text:
+        return ""
+    if not _TAKE_RE.match(text):
+        text = "".join(_LETTER_TO_DIGIT.get(c, c) for c in text)
+        if not (text.isdigit() and len(text) <= 3):
+            return ""
+    # "03" and "3" are the same take.
+    return text.lstrip("0") or "0"
+
+
+def apply_slate_conventions(info: "SlateInfo") -> List[str]:
+    """Correct *info* in place using slating conventions.
+
+    Returns human-readable notes describing each change, for the log.
+    """
+    notes: List[str] = []
+
+    # A scene line that also carries the take: "12G-3", "12G T3".
+    if info.scene and not info.take:
+        m = _CLIP_NAME_SCENE_TAKE_RE.match(_clean_field(info.scene))
+        if m and m.end() == len(_clean_field(info.scene)):
+            notes.append(f"split scene '{info.scene}' into scene {m.group(1).upper()} take {m.group(2)}")
+            info.scene, info.take = m.group(1).upper(), m.group(2)
+
+    if info.scene:
+        fixed = normalize_scene(info.scene)
+        if fixed != info.scene:
+            notes.append(f"scene '{info.scene}' → '{fixed}'")
+            info.scene = fixed
+
+    if info.take:
+        fixed = normalize_take(info.take)
+        if fixed != info.take:
+            notes.append(f"take '{info.take}' → '{fixed}'" if fixed
+                         else f"take '{info.take}' discarded (not a take number)")
+            info.take = fixed
+    return notes
 
 
 def scene_take_from_clip_name(clip_name: str) -> Optional[Tuple[str, str]]:
     """If the clip name looks like Scene-Take (e.g. 1B-1, 2A-3), return (scene, take).
-    Otherwise return None. Use as fallback when OCR finds nothing."""
+    Otherwise return None."""
     if not clip_name or not clip_name.strip():
         return None
     m = _CLIP_NAME_SCENE_TAKE_RE.match(clip_name.strip())
     if not m:
         return None
-    return (m.group(1), m.group(2))
+    return (m.group(1).upper(), str(int(m.group(2))))
+
+
+def _confusable(a: str, b: str) -> bool:
+    """True if *a* and *b* differ only by characters OCR mixes up (126 / 12G)."""
+    if len(a) != len(b):
+        return False
+    return all(
+        x == y or (_CONFUSABLE_CLASS.get(x) is not None and _CONFUSABLE_CLASS.get(x) == _CONFUSABLE_CLASS.get(y))
+        for x, y in zip(a, b)
+    )
+
+
+def reconcile_with_clip_name(info: "SlateInfo", *names: str) -> List[str]:
+    """Check *info* against scene/take encoded in the clip or file name.
+
+    *names* are tried in order (clip name, then file name); the first that
+    reads as ``<scene>-<take>`` is used.  Someone typed that name, so when it
+    disagrees with the OCR the name wins: missing fields are filled in,
+    look-alike misreads are corrected, and outright conflicts are replaced
+    with a warning.  Returns notes for the log; "[WARN]"-prefixed for conflicts.
+    """
+    parsed = None
+    for name in names:
+        parsed = scene_take_from_clip_name(name or "")
+        if parsed:
+            break
+    if not parsed:
+        return []
+
+    notes: List[str] = []
+    used_name = False
+    for field, named in (("scene", parsed[0]), ("take", parsed[1])):
+        read = getattr(info, field)
+        if read == named:
+            continue
+        if not read:
+            notes.append(f"{field} {named} taken from the clip name")
+        elif _confusable(read, named):
+            notes.append(f"{field} '{read}' → '{named}' (look-alike misread; clip name says {named})")
+        else:
+            notes.append(f"[WARN] slate read {field} '{read}' but the clip name says '{named}'; using {named}")
+        setattr(info, field, named)
+        used_name = True
+
+    if used_name:
+        info.method = f"{info.method}+clip_name" if info.method else "clip_name"
+    elif info.method:
+        notes.append("scene/take match the clip name")
+    return notes
 
 
 @dataclass
@@ -103,13 +276,20 @@ def is_easyocr_available() -> bool:
     return _can_import("easyocr")
 
 
+def is_claude_available() -> bool:
+    return _can_import("anthropic")
+
+
 def is_ocr_available() -> bool:
     """True if any OCR backend can be loaded."""
-    return is_vision_api_available() or is_apple_vision_available() or is_easyocr_available()
+    return (is_vision_api_available() or is_claude_available()
+            or is_apple_vision_available() or is_easyocr_available())
 
 
 def available_backends() -> List[str]:
     out: List[str] = []
+    if is_claude_available():
+        out.append("claude")
     if is_vision_api_available():
         out.append("vision_api")
     if is_apple_vision_available():
@@ -403,6 +583,9 @@ def _parse_text_lines(
     if m and _is_valid_value(m.group(1)):
         info.roll = _sanitize_take_roll(m.group(1))
 
+    # Repair look-alike misreads and drop values that cannot be a scene/take,
+    # so a garbage read does not count as success and stop the frame search.
+    apply_slate_conventions(info)
     return info
 
 
@@ -593,8 +776,14 @@ def read_slate(
     api_key: Optional[str] = None,
     on_log: Optional[Callable[[str], None]] = None,
     production: Optional[ProductionContext] = None,
+    provider: str = "auto",
 ) -> SlateInfo:
     """Extract scene/take metadata from the clapperboard near *clap_time*.
+
+    *provider* picks who reads the slate: ``"claude"`` or ``"openai"`` (each
+    needs *api_key*, and falls back to local OCR if the call fails),
+    ``"apple"`` for local OCR only, or ``"auto"`` for the original behaviour
+    described below.
 
     Tries backends in priority order:
       1. Vision API  (if *api_key* is provided or OPENAI_API_KEY is set)
@@ -612,7 +801,14 @@ def read_slate(
         if on_log:
             on_log(msg)
 
-    key = api_key or os.environ.get("OPENAI_API_KEY", "")
+    if provider == "claude":
+        key = ""
+        claude_key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+    elif provider == "apple":
+        key = claude_key = ""
+    else:  # "openai" or "auto"
+        key = api_key or os.environ.get("OPENAI_API_KEY", "")
+        claude_key = ""
     candidates = _candidate_times(clap_time)
     # When we already have production context, one frame is enough (faster)
     max_frames = 1 if (production and production.has_data) else 2
@@ -629,10 +825,54 @@ def read_slate(
 
     preprocessed: List[Tuple[float, Path]] = []
     best: Optional[SlateInfo] = None
+    merged: Optional[SlateInfo] = None
 
     had_production = production.has_data if production else False
 
     try:
+        # ── Claude (reads handwriting; can tell when no slate is in shot) ──
+        if provider == "claude" and not claude_key:
+            log("[OCR]   No Anthropic API key — using local OCR instead")
+        if claude_key and not is_claude_available():
+            log("[OCR]   The anthropic package is not installed (pip3 install anthropic) — using local OCR")
+        elif claude_key:
+            from .claude_reader import ClaudeReadError, read_slate_frame
+            saw_slate = had_error = False
+            for t, frame in raw_frames:
+                try:
+                    data = read_slate_frame(frame, claude_key)
+                except ClaudeReadError as e:
+                    log(f"[OCR]   Claude: {e} — falling back to local OCR")
+                    had_error = True
+                    if not e.retryable:
+                        break
+                    continue
+                if not data["slate_visible"]:
+                    log(f"[OCR]   Claude @ t={t:.1f}s → no slate in frame")
+                    continue
+                saw_slate = True
+                log(f"[OCR]   Claude @ t={t:.1f}s → "
+                    f"scene='{data['scene']}' take='{data['take']}' roll='{data['roll']}'")
+                if production is not None:
+                    production.update(film_name=data["production"], director=data["director"],
+                                      camera_op=data["camera_op"], date=data["date"])
+                info = SlateInfo(
+                    scene=data["scene"],
+                    take=_sanitize_take_roll(data["take"]),
+                    roll=_sanitize_take_roll(data["roll"]),
+                    raw_text=" | ".join(f"{k}: {v}" for k, v in data.items()
+                                        if v and k != "slate_visible"),
+                    method="claude",
+                )
+                apply_slate_conventions(info)
+                if info.has_data:
+                    return info
+            else:
+                # Every frame was read without error and none showed a slate:
+                # local OCR would only be reading background text.
+                if not saw_slate and not had_error:
+                    return SlateInfo(method="claude")
+
         # ── Vision API (most accurate) ────────────────────────────
         if key and is_vision_api_available():
             api_ok = True
@@ -692,10 +932,21 @@ def read_slate(
                 else:
                     log(f"[OCR]   Apple Vision @ t={t:.1f}s: no text found")
 
-                if info.has_data:
+                if info.scene and info.take:
                     return info
+                if info.has_data:
+                    if merged is None:
+                        merged = info
+                    else:
+                        merged.scene = merged.scene or info.scene
+                        merged.take = merged.take or info.take
+                        merged.roll = merged.roll or info.roll
+                    if merged.scene and merged.take:
+                        return merged
                 if not best or len(info.raw_text or "") > len(best.raw_text or ""):
                     best = info
+            if merged is not None:
+                return merged
 
         # ── EasyOCR (only when Apple Vision is unavailable) ───────
         if use_easyocr:

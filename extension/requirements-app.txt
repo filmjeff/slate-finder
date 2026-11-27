@@ -1,0 +1,16 @@
+# What the distributed app carries.  Leaner than ../requirements.txt:
+# EasyOCR is left out (Apple Vision covers on-device reading) and so is
+# ffmpeg-python (ffmpeg is run directly).
+lxml>=5.0.0
+librosa>=0.10.0
+soundfile>=0.12.0
+numpy
+scipy
+flask>=3.0.0
+flask-cors>=4.0.0
+openai-whisper>=20240930
+openai>=1.0.0
+anthropic
+pyobjc-framework-Vision>=10.0
+Pillow>=10.0.0
+certifi

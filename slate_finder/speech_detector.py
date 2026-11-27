@@ -228,12 +228,22 @@ def detect_action_cut(
     model_name: str = "base",
     on_log: Optional[Callable[[str], None]] = None,
     action_after_slate: Optional[float] = None,
+    action_window: float = 15.0,
+    head_cap: float = 12.0,
+    tail_cap_max: float = 15.0,
+    tail_slate_aware: bool = False,
 ) -> ActionCutResult:
     """Detect "Action" and "Cut" spoken words in video audio.
 
     Action: when *action_after_slate* is set, we search 15 seconds starting at
     that time; otherwise we search the first head_seconds. Cut: we only search
     the end of the clip (last *tail_seconds*). Returns timestamps in file-time.
+
+    *action_window*, *head_cap* and *tail_cap_max* bound how much audio is
+    transcribed after the slate, at the head, and at the tail.  With
+    *tail_slate_aware*, a slate in the last quarter of the clip is treated as
+    a tail slate: "Action" is looked for at the head and "Cut" in the seconds
+    leading up to the slate instead of after it.
     """
     if not is_whisper_available():
         return ActionCutResult()
@@ -250,7 +260,13 @@ def detect_action_cut(
     result = ActionCutResult()
     model = _get_model(model_name)
 
-    tail_cap = min(tail_seconds, 15.0)
+    tail_cap = min(tail_seconds, tail_cap_max)
+    tail_slate = (
+        tail_slate_aware
+        and action_after_slate is not None
+        and duration > 35.0
+        and action_after_slate > 0.75 * duration
+    )
     # Short clips: one transcript for whole clip (faster than head + tail)
     if duration <= 35.0 and duration > 2:
         wav = _extract_audio_segment(video_path, 0.0, duration)
@@ -272,9 +288,9 @@ def detect_action_cut(
                     wav_use.unlink(missing_ok=True)
     else:
         # --- Action: 15 seconds starting at slate time ---
-        if action_after_slate is not None and action_after_slate >= 0:
+        if action_after_slate is not None and action_after_slate >= 0 and not tail_slate:
             action_start = max(0.0, action_after_slate)
-            action_dur = min(15.0, head_seconds, duration - action_start)
+            action_dur = min(action_window, head_seconds, duration - action_start)
             if action_dur > 0.5:
                 head_wav = _extract_audio_segment(video_path, action_start, action_dur)
                 if head_wav:
@@ -291,7 +307,7 @@ def detect_action_cut(
                         if head_use != head_wav:
                             head_use.unlink(missing_ok=True)
         if not result.has_action:
-            head_dur = min(min(head_seconds, 12.0), duration)
+            head_dur = min(min(head_seconds, head_cap), duration)
             head_wav = _extract_audio_segment(video_path, 0.0, head_dur)
             if head_wav:
                 head_use = _preprocess_audio_for_speech(head_wav)
@@ -308,8 +324,10 @@ def detect_action_cut(
                         head_use.unlink(missing_ok=True)
 
         if tail_cap > 0 and duration > 2:
-            tail_start = max(0.0, duration - tail_cap)
-            tail_dur = duration - tail_start
+            # With a tail slate, "Cut" is called before the sticks, not after.
+            tail_end = action_after_slate if tail_slate else duration
+            tail_start = max(0.0, tail_end - tail_cap)
+            tail_dur = tail_end - tail_start
             tail_wav = _extract_audio_segment(video_path, tail_start, tail_dur)
             if tail_wav:
                 tail_use = _preprocess_audio_for_speech(tail_wav)

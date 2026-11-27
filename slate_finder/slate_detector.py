@@ -319,6 +319,25 @@ def _merge_detections(times: list[float], tolerance: float = 1.5) -> list[float]
     return merged
 
 
+def _drop_tail_if_head_present(
+    times: list[float],
+    duration: float,
+    head_seconds: float,
+    tail_seconds: float,
+) -> list[float]:
+    """If any detection is in the head window, drop detections in the tail window (avoids false positives at end)."""
+    if not times or tail_seconds <= 0 or duration <= 0:
+        return times
+    head_cut = head_seconds
+    tail_start = duration - tail_seconds
+    if tail_start <= head_cut:
+        return times
+    has_head = any(t < head_cut for t in times)
+    if not has_head:
+        return times
+    return [t for t in times if t <= tail_start]
+
+
 def detect_slates_from_video(
     video_path: Path,
     sample_rate: int = 22050,
@@ -359,7 +378,130 @@ def detect_slates_from_video(
             threshold_std=threshold_std,
         ))
 
-    return _merge_detections(results)
+    merged = _merge_detections(results)
+    # If we found a slate at the head, ignore tail detections (often false positives)
+    if tail_seconds > 0:
+        dur = _get_video_duration(video_path)
+        if dur is not None:
+            merged = _drop_tail_if_head_present(
+                merged, dur, head_seconds, tail_seconds
+            )
+    return merged
+
+
+def _audio_transient_candidates(
+    y: np.ndarray,
+    sr: int,
+    threshold_std: float = 3.0,
+    hop_length: int = 512,
+    max_candidates: int = 8,
+    min_gap: float = 1.0,
+) -> list[tuple[float, float]]:
+    """Find the strongest sharp transients anywhere in an audio track.
+
+    Returns up to *max_candidates* ``(time_sec, strength)`` pairs, strongest
+    first, at least *min_gap* seconds apart.  *strength* is the number of
+    standard deviations the onset sits above the whole-clip mean.
+    """
+    if len(y) < hop_length * 4:
+        return []
+    o_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop_length)
+    if len(o_env) == 0:
+        return []
+    std = float(np.std(o_env))
+    if std == 0:
+        return []
+    z = (o_env - float(np.mean(o_env))) / std
+
+    picked: list[tuple[float, float]] = []
+    for frame in np.argsort(z)[::-1]:
+        if z[frame] < threshold_std or len(picked) >= max_candidates:
+            break
+        t = float(librosa.frames_to_time(int(frame), sr=sr, hop_length=hop_length))
+        if all(abs(t - other) >= min_gap for other, _ in picked):
+            picked.append((t, float(z[frame])))
+    return picked
+
+
+def _visual_change_near(video_path: Path, t: float, fps: float = 12.0, half_window: float = 1.0) -> bool:
+    """True if the picture changes abruptly within ~0.35 s of *t* (sticks closing)."""
+    start = max(0.0, t - half_window)
+    try:
+        frames = _extract_frames(video_path, start=start, duration=2 * half_window, fps=fps)
+    except Exception:
+        return False
+    if len(frames) < 4:
+        return False
+    # Short window, so a lower bar than the whole-head search uses.
+    hit = _find_visual_clap(frames, fps, threshold_std=2.0)
+    return hit is not None and abs((start + hit) - t) <= 0.35
+
+
+def auto_search_zones(duration: float) -> tuple[float, float]:
+    """Head and tail zone lengths (seconds) where a slate is expected.
+
+    The head zone grows with the clip (long takes often have a long roll-up)
+    but is never less than 30 s or more than 2 minutes.
+    """
+    head = min(max(30.0, 0.25 * duration), 120.0)
+    tail = min(20.0, 0.15 * duration)
+    return head, tail
+
+
+def detect_slate_auto(
+    video_path: Path,
+    sample_rate: int = 22050,
+    threshold_std: float = 3.0,
+    method: str = "both",
+) -> list[float]:
+    """Find the slate clap without being told where to look.
+
+    Scans the whole clip's audio for sharp transients, then ranks them by
+    loudness, by where they fall (a clap near the head is most likely, near
+    the tail next, mid-take least) and — for ``method="both"`` — by whether
+    the picture changes abruptly at the same instant.  Returns the single
+    best candidate, or an empty list.
+    """
+    duration = _get_video_duration(video_path) or 0.0
+
+    if method == "visual":
+        head, tail = auto_search_zones(duration) if duration > 0 else (30.0, 0.0)
+        found = detect_slates_visual(
+            video_path, head_seconds=head, tail_seconds=tail, threshold_std=threshold_std,
+        )
+        return found[:1]
+
+    try:
+        y, sr = extract_audio_from_video(video_path, sample_rate)
+    except subprocess.CalledProcessError as e:
+        if e.returncode != 234:
+            raise
+        return []
+    if duration <= 0:
+        duration = len(y) / sr
+    head, tail = auto_search_zones(duration)
+
+    scored: list[tuple[float, float]] = []
+    for t, strength in _audio_transient_candidates(y, sr, threshold_std):
+        if t <= head:
+            weight = 1.0
+        elif t >= duration - tail:
+            weight = 0.7
+        else:
+            weight = 0.35
+        scored.append((strength * weight, t))
+    scored.sort(reverse=True)
+
+    if method == "both":
+        # Only the leading few are worth an ffmpeg call each.
+        checked = []
+        for score, t in scored[:4]:
+            if _visual_change_near(video_path, t):
+                score *= 1.6
+            checked.append((score, t))
+        scored = sorted(checked + scored[4:], reverse=True)
+
+    return [scored[0][1]] if scored else []
 
 
 def detect_slates_from_audio(audio_path: Path, **kwargs) -> list[float]:

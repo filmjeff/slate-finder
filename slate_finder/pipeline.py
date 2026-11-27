@@ -19,12 +19,16 @@ from .fcpxml_parser import (
     _build_ref_to_asset,
     extract_video_assets,
     get_fcpxml_version,
+    remove_previous_markers,
     inject_markers_into_fcpxml,
     inject_reject_ranges,
+    inject_reset_events,
     MediaAsset,
 )
-from .slate_detector import detect_slates_from_video
+from .slate_detector import detect_slate_auto, detect_slates_from_video
 from .slate_reader import (
+    apply_slate_conventions,
+    reconcile_with_clip_name,
     ProductionContext,
     SlateInfo,
     available_backends,
@@ -33,7 +37,8 @@ from .slate_reader import (
     read_slate,
     _sanitize_take_roll,
 )
-from .speech_detector import detect_action_cut, is_whisper_available
+from .reset_detector import detect_resets
+from .speech_detector import ActionCutResult, detect_action_cut, is_whisper_available
 
 
 def run_pipeline(
@@ -50,9 +55,21 @@ def run_pipeline(
     reject_ranges: bool = False,
     whisper_model: str = "base",
     workers: int = 2,
+    auto_search: bool = False,
+    find_resets: bool = False,
+    reset_action: str = "reject",
+    ocr_provider: str = "auto",
     on_log: Optional[Callable[[str], None]] = None,
 ) -> int:
-    """Run full pipeline. Returns total markers added."""
+    """Run full pipeline. Returns total markers added.
+
+    With *auto_search*, ``head_seconds`` / ``tail_seconds`` are ignored: the
+    slate is looked for across the whole clip and the Action/Cut search is
+    positioned from wherever the slate was found.
+
+    With *find_resets* (needs Whisper), the whole clip is transcribed to spot
+    restarts within a take: "Action" called again, or the dialogue repeating.
+    """
     def log(msg: str) -> None:
         if on_log:
             on_log(msg)
@@ -60,12 +77,15 @@ def run_pipeline(
     log("[PARSE] Loading FCPXML...")
     parser = etree.XMLParser(remove_blank_text=True)
     tree = etree.parse(str(input_fcpxml), parser)
+    stale = remove_previous_markers(tree)
 
     fcpxml_version = get_fcpxml_version(tree)
     log(f"[PARSE] FCPXML version {'.'.join(str(v) for v in fcpxml_version)}")
 
     assets = extract_video_assets(tree)
     log(f"[PARSE] Found {len(assets)} video asset(s)")
+    if stale:
+        log(f"[PARSE] Replacing {stale} marker(s) left by an earlier run")
     ref_to_asset = _build_ref_to_asset(tree)
 
     if not assets:
@@ -79,7 +99,9 @@ def run_pipeline(
             "Install: pip3 install openai (best) or easyocr (local)")
     elif ocr_ok:
         backends = available_backends()
-        if api_key and "vision_api" in backends:
+        if ocr_provider == "claude" and api_key and "claude" in backends:
+            active = "claude"
+        elif ocr_provider in ("auto", "openai") and api_key and "vision_api" in backends:
             active = "vision_api"
         elif "apple_vision" in backends:
             active = "apple_vision"
@@ -132,44 +154,55 @@ def run_pipeline(
         log(f"[DETECT] {tag} Scanning {asset.name}...")
 
         try:
-            detections = detect_slates_from_video(
-                path,
-                head_seconds=head_seconds,
-                tail_seconds=tail_seconds,
-                threshold_std=threshold_std,
-                method=method,
-            )
+            if auto_search:
+                detections = detect_slate_auto(
+                    path, threshold_std=threshold_std, method=method,
+                )
+            else:
+                detections = detect_slates_from_video(
+                    path,
+                    head_seconds=head_seconds,
+                    tail_seconds=tail_seconds,
+                    threshold_std=threshold_std,
+                    method=method,
+                )
         except Exception as e:
             log(f"[ERROR] {tag} Detection failed for {asset.name}: {e}")
             return None
 
-        log(f"[DETECT] {tag} Found {len(detections)} slate(s) in {asset.name}")
+        where = ", ".join(f"{d:.1f}s" for d in detections)
+        log(f"[DETECT] {tag} Found {len(detections)} slate(s) in {asset.name}"
+            + (f" at {where}" if where else ""))
 
         det_with_info: list = []
         for det_sec in detections:
             slate_info = None
             if ocr_ok:
                 try:
-                    slate_info = read_slate(path, det_sec, api_key=api_key, on_log=log, production=production_ctx)
-                    if slate_info.has_data:
-                        log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → {slate_info.label} ({slate_info.method})")
-                    else:
-                        # Fallback: parse scene/take from clip name (e.g. 1B-1 → Sc 1B Tk 1)
-                        parsed = scene_take_from_clip_name(asset.name)
-                        if parsed:
-                            scene, take = parsed
-                            slate_info = SlateInfo(scene=scene, take=take, method="clip_name")
-                            log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → {slate_info.label} (clip_name)")
-                        else:
-                            log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → no scene/take parsed")
+                    slate_info = read_slate(path, det_sec, api_key=api_key, on_log=log,
+                                            production=production_ctx, provider=ocr_provider)
                 except Exception as e:
                     log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → error: {e}")
             if slate_info is None:
-                parsed = scene_take_from_clip_name(asset.name)
-                if parsed:
-                    scene, take = parsed
-                    slate_info = SlateInfo(scene=scene, take=take, method="clip_name")
-                    log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → {slate_info.label} (clip_name)")
+                slate_info = SlateInfo()
+
+            # Repair OCR slips using slating conventions (<scene><letter> / <take>),
+            # then check the result against the clip name and the file name.
+            notes = apply_slate_conventions(slate_info)
+            notes += reconcile_with_clip_name(slate_info, asset.name, path.stem)
+            for note in notes:
+                if note.startswith("[WARN]"):
+                    log(f"[WARN] {tag} {asset.name}: {note[7:]}")
+                else:
+                    log(f"[OCR] {tag} {asset.name}: {note}")
+
+            if slate_info.has_data:
+                log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → {slate_info.label} ({slate_info.method})")
+            else:
+                if ocr_ok:
+                    log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → no scene/take parsed")
+                if not slate_info.raw_text:
+                    slate_info = None
             det_with_info.append((det_sec, slate_info))
 
         return (clip_idx, asset_id, asset, path, det_with_info, tag)
@@ -197,6 +230,14 @@ def run_pipeline(
 
     # ── Phase 1b: Speech detection (sequential) ──────────────────
     speech_results: Dict[str, object] = {}
+    reset_results: Dict[str, list] = {}
+    # reset_action: "none" (do not look), "marker" (mark each restart) or
+    # "reject" (mark it and reject the dead time between the attempts).
+    if reset_action not in ("marker", "reject"):
+        find_resets = False
+    resets_ok = find_resets and is_whisper_available()
+    if find_resets and not resets_ok:
+        log("[WARN] Whisper not available — reset detection disabled.")
     if speech_ok:
         n_speech = len(all_clip_data)
         log(f"[SPEECH] Scanning {n_speech} clips for Action/Cut…")
@@ -207,18 +248,59 @@ def run_pipeline(
                 first_slate_sec = None
                 if det_with_info:
                     first_slate_sec = det_with_info[0][0]
-                ac = detect_action_cut(
-                    path,
-                    head_seconds=head_seconds,
-                    tail_seconds=15.0,
-                    model_name=whisper_model,
-                    on_log=log,
-                    action_after_slate=first_slate_sec,
-                )
+                if auto_search:
+                    ac = detect_action_cut(
+                        path,
+                        head_seconds=45.0,
+                        tail_seconds=20.0,
+                        model_name=whisper_model,
+                        on_log=log,
+                        action_after_slate=first_slate_sec,
+                        action_window=30.0,
+                        head_cap=45.0,
+                        tail_cap_max=20.0,
+                        tail_slate_aware=True,
+                    )
+                else:
+                    ac = detect_action_cut(
+                        path,
+                        head_seconds=head_seconds,
+                        tail_seconds=15.0,
+                        model_name=whisper_model,
+                        on_log=log,
+                        action_after_slate=first_slate_sec,
+                    )
                 if ac.has_action or ac.has_cut:
                     speech_results[asset_id] = ac
             except Exception as e:
                 log(f"[SPEECH] {tag} Error on {asset.name}: {e}")
+
+    # ── Phase 1c: Resets within a take (sequential, whole-clip transcript) ──
+    if resets_ok:
+        n_reset = len(all_clip_data)
+        log(f"[RESET] Checking {n_reset} clips for resets within the take…")
+        for reset_idx, (clip_idx, asset_id, asset, path, det_with_info, tag) in enumerate(all_clip_data, 1):
+            log(f"[RESET] ({reset_idx}/{n_reset}) {asset.name}…")
+            ac = speech_results.get(asset_id)
+            try:
+                events, first_action = detect_resets(
+                    path,
+                    model_name=whisper_model,
+                    on_log=log,
+                    first_action=ac.action_time if ac else None,
+                    cut_time=ac.cut_time if ac else None,
+                )
+                # The whole-clip transcript may hear "Action" earlier than the
+                # slate-anchored search did; reject only up to that one.
+                if speech_ok and first_action is not None and (ac is None or ac.action_time != first_action):
+                    if ac is None:
+                        ac = ActionCutResult()
+                        speech_results[asset_id] = ac
+                    ac.action_time = first_action
+                if events:
+                    reset_results[asset_id] = events
+            except Exception as e:
+                log(f"[RESET] {tag} Error on {asset.name}: {e}")
 
     # ── Build review entries ──────────────────────────────────────
     review_entries: List[Dict] = []
@@ -238,7 +320,8 @@ def run_pipeline(
             row_map[row_counter] = (det_with_info, mi)
 
     # ── Phase 2: AI Review ────────────────────────────────────────
-    if api_key and ocr_ok and review_entries:
+    # The batch review is an OpenAI text call, so it only runs with an OpenAI key.
+    if api_key and ocr_ok and review_entries and ocr_provider in ("auto", "openai"):
         _run_ai_review(review_entries, row_map, api_key, log)
 
     # ── Phase 3: Inject markers + reject ranges ──────────────────
@@ -264,6 +347,21 @@ def run_pipeline(
                 fcpxml_version=fcpxml_version,
             )
             log(f"[REJECT] {tag} Added {n_ratings} reject range(s) for {asset.name}")
+
+        resets = reset_results.get(asset_id)
+        if resets:
+            n_markers, n_gaps = inject_reset_events(
+                tree, asset_id, resets,
+                asset_start=asset.start,
+                ref_to_asset=ref_to_asset,
+                fcpxml_version=fcpxml_version,
+                reject_gaps=reset_action == "reject",
+            )
+            log(f"[RESET] {tag} Added {n_markers} reset marker(s)"
+                + (f" and rejected {n_gaps} gap(s)" if n_gaps else "") + f" for {asset.name}")
+            if reset_action == "reject" and n_gaps < n_markers:
+                log(f"[RESET] {tag} {n_markers - n_gaps} reset(s) marked only: "
+                    "no pause was found before the restart")
 
     log("[DONE] Writing output file...")
     tree.write(str(output_fcpxml), pretty_print=True, xml_declaration=True, encoding="UTF-8")

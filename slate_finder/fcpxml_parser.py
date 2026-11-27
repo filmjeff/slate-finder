@@ -246,6 +246,27 @@ def _insert_in_dtd_order(
     parent.append(new_elem)
 
 
+_OWN_MARKER_RE = re.compile(
+    r"^(Slate: |Slate \d+$|Reset: Action called again$|Reset\? Dialogue repeats$|Reset called$)")
+
+
+def remove_previous_markers(tree: etree._ElementTree) -> int:
+    """Drop markers an earlier Slate Finder run left on the clips.
+
+    Clips dragged back out of Final Cut after a first pass still carry that
+    pass's markers; without this each run would stack another set on top.
+    """
+    removed = 0
+    for elem in list(tree.getroot().iter()):
+        if (isinstance(elem.tag, str) and _local_tag(elem) == "marker"
+                and _OWN_MARKER_RE.match(elem.get("value", ""))):
+            parent = elem.getparent()
+            if parent is not None:
+                parent.remove(elem)
+                removed += 1
+    return removed
+
+
 def inject_marker(clip_elem: etree._Element, seconds: float, label: str, timescale: int = 90000, note: str = "") -> None:
     """Add a marker child to a clip element. seconds is relative to clip start.
 
@@ -275,6 +296,19 @@ def inject_rating(
     if duration_sec <= 0:
         return
 
+    # A clip that was processed before already carries these ranges.
+    frame = 1.0 / 24.0
+    for child in clip_elem:
+        if _local_tag(child) != "rating" or child.get("value") != value:
+            continue
+        try:
+            same = (abs(parse_rational(child.get("start", "0s")) - start_sec) < frame
+                    and abs(parse_rational(child.get("duration", "0s")) - duration_sec) < frame)
+        except Exception:
+            same = False
+        if same:
+            return
+
     rating = etree.Element("rating")
     rating.set("start", format_rational(start_sec, timescale))
     rating.set("duration", format_rational(duration_sec, timescale))
@@ -299,7 +333,9 @@ def _set_clip_note(clip_elem: etree._Element, text: str) -> None:
 
 
 _META_SCENE = "com.apple.proapps.studio.scene"
-_META_TAKE = "com.apple.proapps.studio.take"
+# Final Cut calls the inspector's "Take" field "shot" in FCPXML.
+_META_TAKE = "com.apple.proapps.studio.shot"
+_META_TAKE_WRONG = "com.apple.proapps.studio.take"  # written by older versions; ignored by Final Cut
 _META_REEL = "com.apple.proapps.studio.reel"
 
 
@@ -353,6 +389,10 @@ def _set_clip_metadata(
         # Move to end so it stays last per DTD
         clip_elem.remove(meta_el)
         clip_elem.append(meta_el)
+
+    for md in list(meta_el):
+        if _local_tag(md) == "md" and md.get("key") == _META_TAKE_WRONG:
+            meta_el.remove(md)
 
     existing_keys = {
         md.get("key"): md for md in meta_el if _local_tag(md) == "md"
@@ -509,6 +549,67 @@ def inject_reject_ranges(
                 added += 1
 
     return added
+
+
+def inject_reset_events(
+    tree: etree._ElementTree,
+    asset_id: str,
+    events: list,
+    timescale: int = 90000,
+    asset_start: float = 0.0,
+    ref_to_asset: Optional[Dict[str, Set[str]]] = None,
+    fcpxml_version: tuple = (1, 0),
+    reject_gaps: bool = True,
+) -> tuple:
+    """Mark restarts within a take and reject the dead time before each.
+
+    With *reject_gaps* False only the markers are added.
+
+    Each event gets a marker where the take restarts.  When the reset was
+    heard being called (``cue_time``), the stretch from that call to the
+    restart is rated reject.  Earlier attempts are left alone — they may
+    still hold usable material.
+
+    Returns ``(markers_added, ratings_added)``.
+    """
+    clips = find_clips_for_asset(tree, asset_id, ref_to_asset)
+    if not clips:
+        return (0, 0)
+
+    use_tc_offset = fcpxml_version >= (1, 12)
+    markers = ratings = 0
+    for event in events:
+        for clip in clips:
+            clip_file_start = clip.start - asset_start if use_tc_offset else clip.start
+            clip_file_end = clip_file_start + clip.duration
+            if not (clip_file_start <= event.time < clip_file_end):
+                continue
+            # Same time bases as the slate markers and Action/Cut ratings above.
+            marker_at = event.time + asset_start if use_tc_offset else event.time - clip.start
+            inject_marker(clip.elem, marker_at, event.label, timescale, event.detail[:200])
+            markers += 1
+
+            # A second "Action" is an exact restart point.  Repeated dialogue
+            # is approximate, so one second is left as a handle before it.
+            cue = getattr(event, "cue_time", None)
+            kind = getattr(event, "kind", "")
+            gap_end = None
+            if kind == "action":
+                gap_end = event.time
+            elif kind == "dialogue":
+                gap_end = event.time - 1.0
+            # With no reset call heard, the dead time starts where the talking
+            # stopped before the restart.
+            if cue is None:
+                cue = getattr(event, "pause_start", None)
+            if reject_gaps and cue is not None and gap_end is not None and cue < gap_end:
+                gap_start = max(cue, clip_file_start)
+                gap_dur = gap_end - gap_start
+                if gap_dur > 0.5:
+                    rating_at = gap_start + asset_start if use_tc_offset else gap_start
+                    inject_rating(clip.elem, rating_at, gap_dur, "reject", timescale)
+                    ratings += 1
+    return (markers, ratings)
 
 
 def get_sequence_format_timescale(tree: etree._ElementTree) -> int:
