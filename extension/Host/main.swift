@@ -18,6 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var server: Process?
     private var externalServer = false
     private var timer: Timer?
+    private let updateBanner = NSStackView()
+    private let updateLabel = NSTextField(labelWithString: "")
+    private lazy var updates = Updates(
+        onAvailable: { [weak self] version in self?.showUpdate(version) },
+        onMessage: { [weak self] text in self?.appendLog(text + "\n") })
 
     // MARK: Backend location
 
@@ -51,7 +56,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildWindow()
         refreshPathLabel()
-        if Welcome.needsShowing { Welcome.present(on: window) }
+        if Welcome.needsShowing {
+            // The first check waits until the welcome screen, which explains it
+            // and offers to turn it off, has been read.
+            Welcome.present(on: window) { [weak self] in self?.updates.checkIfDue() }
+        } else {
+            updates.checkIfDue()
+        }
         checkHealth { [weak self] up in
             guard let self else { return }
             if up {
@@ -118,13 +129,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let topRow = NSStackView(views: [statusLabel, NSView(), Support.makeCupButton(), toggleButton])
         let pathRow = NSStackView(views: [pathLabel, NSView(), chooseButton])
-        let stack = NSStackView(views: [topRow, pathRow, hint, scroll])
+
+        // Shown only when a newer version has been found.
+        updateLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        let getButton = NSButton(title: "Download…", target: self, action: #selector(openUpdate))
+        getButton.bezelStyle = .rounded
+        getButton.controlSize = .small
+        let arrow = NSImageView(image: NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil) ?? NSImage())
+        arrow.contentTintColor = .controlAccentColor
+        for view in [arrow, updateLabel, NSView(), getButton] as [NSView] { updateBanner.addArrangedSubview(view) }
+        updateBanner.isHidden = true
+
+        let stack = NSStackView(views: [topRow, pathRow, updateBanner, hint, scroll])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for row in [topRow, pathRow, hint, scroll] as [NSView] {
+        for row in [topRow, pathRow, updateBanner, hint, scroll] as [NSView] {
             row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
         }
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
@@ -183,9 +205,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func buyCoffee() { Support.openCoffee() }
 
+    private func showUpdate(_ version: String) {
+        updateLabel.stringValue = "Slate Finder \(version) is available."
+        updateBanner.isHidden = false
+    }
+
+    @objc func openUpdate() { updates.openDownloadPage() }
+
+    @objc func checkForUpdates() {
+        window.makeKeyAndOrderFront(nil)
+        updates.check(userAsked: true)
+    }
+
+    @objc func toggleAutomaticUpdates(_ sender: NSMenuItem) {
+        Updates.automatic.toggle()
+        sender.state = Updates.automatic ? .on : .off
+    }
+
     @objc func showWelcome() {
         window.makeKeyAndOrderFront(nil)
-        if window.attachedSheet == nil { Welcome.present(on: window) }
+        if window.attachedSheet == nil { Welcome.present(on: window) { autoItem.state = Updates.automatic ? .on : .off } }
     }
 
     @objc private func toggleServer() {
@@ -229,6 +268,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             workingDirectory = backend.appendingPathComponent("app")
             env["PATH"] = backend.path + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
             env["FFMPEG_PATH"] = backend.path + "/bin/ffmpeg"
+            // The Base speech model travels with the app, so nothing is downloaded.
+            env["SLATE_FINDER_MODELS"] = backend.path + "/models"
             let certs = backend.path + "/cacert.pem"
             if FileManager.default.fileExists(atPath: certs) { env["SSL_CERT_FILE"] = certs }
         } else {
@@ -298,6 +339,12 @@ mainMenu.addItem(appItem)
 let appMenu = NSMenu()
 let welcomeItem = appMenu.addItem(withTitle: "Welcome to Slate Finder…", action: #selector(AppDelegate.showWelcome), keyEquivalent: "")
 welcomeItem.target = delegate
+let updateItem = appMenu.addItem(withTitle: "Check for Updates…", action: #selector(AppDelegate.checkForUpdates), keyEquivalent: "")
+updateItem.target = delegate
+let autoItem = appMenu.addItem(withTitle: "Check for Updates Automatically", action: #selector(AppDelegate.toggleAutomaticUpdates(_:)), keyEquivalent: "")
+autoItem.target = delegate
+autoItem.state = Updates.automatic ? .on : .off
+appMenu.addItem(.separator())
 let coffeeItem = appMenu.addItem(withTitle: "Buy Me a Coffee…", action: #selector(AppDelegate.buyCoffee), keyEquivalent: "")
 coffeeItem.target = delegate
 if Bundle.main.url(forResource: "Acknowledgements", withExtension: "txt") != nil {

@@ -1,145 +1,114 @@
-# Slate Finder — Full Pipeline
+# Slate Finder
 
-Detect slates (clapperboards) in video footage and add markers directly to your FCPXML **without creating duplicate clips**. Markers are injected into existing clip elements.
+**Logs your takes inside Final Cut Pro, so you don't have to.**
+
+Drag clips onto the Slate Finder panel in Final Cut Pro and it:
+
+- **Reads the slate.** Finds the clapperboard in each clip and fills in Scene, Take and Reel.
+- **Sets aside the dead time.** Listens for "Action" and "Cut" and marks everything outside them as rejected. Nothing is deleted.
+- **Spots resets.** Marks where a take starts over without a new slate, and can reject the gap in between.
 
 Slate Finder is free. If it saves you time, you can [buy me a coffee](https://buymeacoffee.com/b2fhmmps6yc).
 
-## Workflow
+## It runs on your Mac
 
-```
-FCPXML (export from Final Cut)  →  Scan video for slate claps  →  Add markers to clips  →  Import back to FCP
-```
+As it comes, everything happens on your Mac: finding the slate, reading it, listening for "Action" and "Cut", and writing the result back to Final Cut Pro. There is no account, it works with no internet connection, and your footage is never uploaded.
 
-1. **Import FCPXML** — Parse your exported project
-2. **Scan footage** — Use audio onset detection to find clap transients (slate is visible at clap)
-3. **Add markers** — Inject `<marker>` elements into existing `asset-clip` / `clip` elements
-4. **Export** — Output modified FCPXML for import into Final Cut Pro
+It goes online only in these cases:
 
-## Installation
+| When | What happens | How to avoid it |
+|---|---|---|
+| You choose **Claude** or **OpenAI** as the slate reader | Still frames of the slate are sent to that service with your own API key. No audio or video is sent. | Keep the default reader, Apple Vision. |
+| You choose the **Tiny** or **Small** speech model | That model is downloaded once and kept on your Mac. | Keep the default, Base, which is built in. |
+| Once a day, to look for a new version | It asks GitHub for the latest version number. Nothing about you or your footage is sent, and nothing is installed. | Untick *Check for Updates Automatically* in the Slate Finder menu. |
+
+<img src="docs/welcome.png" width="420" alt="The Slate Finder welcome screen">
+
+## What you need
+
+- A Mac with Apple silicon (M1 or later), macOS 13 or later
+- Final Cut Pro
+
+## Install
+
+1. Download the latest `Slate-Finder-….dmg` from the [Releases page](https://github.com/filmjeff/slate-finder/releases/latest).
+2. Open it and drag **Slate Finder** to **Applications**.
+3. Open Slate Finder once. It explains what it does and starts its engine.
+4. Restart Final Cut Pro if it was open.
+
+To update, download the new version and drag it to Applications again, replacing the old one.
+
+## Use
+
+1. Keep the Slate Finder app running. It is the engine; the panel in Final Cut Pro talks to it.
+2. In Final Cut Pro, choose **Window ▸ Extensions ▸ Slate Finder**.
+3. Drag clips, or a whole event, from the browser onto the panel.
+4. When Final Cut Pro asks, choose **Replace** so the clips are updated in place. *Keep Both* makes duplicates.
+
+The panel shows a log as it works, and ends with a tally of where Scene and Take came from: read from the slate, or completed from the clip name.
+
+### Options
+
+| Option | What it does |
+|---|---|
+| **Slate reader** | *Apple Vision* (default) reads on your Mac. *Claude* and *OpenAI* are better with handwriting but need your own API key, which is kept in your Keychain. |
+| **Reject before "Action" and after "Cut"** | Marks the dead time at each end of a take as rejected. |
+| **Speech model** | *Base* is built in. *Tiny* is faster, *Small* is more accurate; each downloads once. |
+| **When a take resets** | *Do nothing*, *Add a marker*, or *Reject between the reset and the restart*. |
+
+### How it decides
+
+- **The slate** is found by the clap in the audio, then confirmed in the picture. If no slate is seen at any clap, the likeliest one is kept and marked unconfirmed in the log.
+- **Scene and Take** are read from the slate and checked against the clip name. When the name reads as scene-take (`12G-3`), it fills gaps and settles disagreements, with a note in the log.
+- **"Action" and "Cut"** called quietly, well off the microphone, are listened for a second time with the levels evened out. If either is not heard, that end of the clip is left alone and the log says so.
+- **Resets** are found where "Action" is called again, or where the same run of dialogue repeats. Earlier attempts are never rejected, only the gap between them.
+
+## If something goes wrong
+
+- **The panel says the server is not running.** Click **Start Server** in the panel, or open the Slate Finder app, and leave the app open.
+- **Slate Finder is not in Window ▸ Extensions.** Open the app once, then restart Final Cut Pro.
+- **Scene or Take is blank or wrong.** The log says whether the slate was seen and read. Dark, distant or handwritten slates are the hard ones; naming clips `scene-take`, or choosing Claude as the reader, fills them in.
+- **Clips were duplicated.** Choose **Replace**, not *Keep Both*, when Final Cut Pro asks.
+- **Nothing was rejected on a clip.** "Action" or "Cut" was not heard on it; the log names which.
+
+## For developers
+
+The project is a Python engine (`slate_finder/`) with a local web server (`run_server.py`), and a Final Cut Pro workflow extension with its companion app (`extension/`).
+
+Run the engine on its own, with a browser interface at http://127.0.0.1:5050 (needs Python 3 and ffmpeg):
 
 ```bash
-cd slate-finder
 pip3 install -r requirements.txt
 ```
 
-**Requires:** Python 3.8+, ffmpeg (for audio extraction from video).  
-On some systems the command is `pip`; if `pip3` fails, try `python3 -m pip install -r requirements.txt`.
-
-## Usage
-
-### Mac-Style UI (easiest)
-
-**Option A — Double-click:**  
-Double-click `Slate Finder.command` in the slate-finder folder. It installs dependencies (if needed), starts the server, and opens the app in your browser.
-
-**Option B — Terminal:**
 ```bash
-cd slate-finder
-pip3 install -r requirements.txt
 python3 run_server.py
 ```
-Your browser opens to http://127.0.0.1:5050 with a guided 3-step UI: (1) Drop FCPXML or .fcpxmld, (2) Configure options, (3) Run & download.
 
-**Supported formats:** `.fcpxml`, `.xml`, and `.fcpxmld` (FCP package — drag the folder or use "Select .fcpxmld folder").
-
-### CLI
+Or from the command line, on an exported `.fcpxml` or `.fcpxmld`:
 
 ```bash
-# Basic — .fcpxml file or .fcpxmld package
-python3 -m slate_finder.cli timeline.fcpxml -v
-python3 -m slate_finder.cli "My Project.fcpxmld" -v
-
-# Custom output path
-python3 -m slate_finder.cli timeline.fcpxml -o output_markers.fcpxml -v
-
-# Media paths in FCPXML may be absolute; if relative, specify root
-python3 -m slate_finder.cli timeline.fcpxml --media-root /Volumes/MediaDrive -v
-
-# Tune detection (fewer false positives)
-python3 -m slate_finder.cli timeline.fcpxml --onset-delta 0.1 --min-gap 1.0 -v
+python3 -m slate_finder.cli timeline.fcpxml --reject-ranges -v
 ```
 
-## How It Works
+Build the extension for development (needs Xcode and Apple's Workflow Extension SDK). This build runs the project folder with the Mac's own Python and ffmpeg:
 
-- **Audio-based detection**: Uses librosa onset detection to find sharp transients (claps). The slate clapper produces a distinctive spike that we detect.
-- **In-place markers**: Parses your FCPXML, finds all `asset-clip` / `clip` elements that reference each video asset, and adds `<marker>` children only where detections fall within the clip's source range.
-- **No duplicates**: Your original event/project structure, assets, and clip refs are preserved. Only marker elements are added.
-
-**Detection vs OCR:** Detection runs once per clip and returns timestamps (e.g. “slate at 7.8s”). OCR does **not** search the video again — it grabs 1–2 frames at those times and sends them to Vision API / Apple Vision. So we use the timestamps we already found; the Vision API only reads the frame we give it. After the first clip, production context (film name, director, etc.) is reused so we often need only one frame per slate, which speeds things up.
-
-## FCPXML Marker Format
-
-Markers use the standard FCPXML format:
-
-```xml
-<marker start="180000/90000s" duration="1/30s" value="Slate 1" />
+```bash
+cd extension && ./build.sh
 ```
 
-`start` is relative to the clip's in-point (rational seconds).
+Build the copy that is sent to other people. It carries its own Python, an LGPL ffmpeg built from source and the Base speech model, so the recipient needs nothing else:
 
-## Optional: YOLO Visual Detection
+```bash
+cd extension && ./bundle_backend.sh
+```
 
-For visual slate detection (instead of/in addition to audio), you can train or use a YOLOv8 model. Uncomment in `requirements.txt` and extend `slate_detector.py`. The pipeline structure supports plugging in alternative detection backends.
+```bash
+cd extension && ./release.sh
+```
 
-## Troubleshooting
-
-- **`pip: command not found`** — Use `pip3` or `python3 -m pip install -r requirements.txt`.
-- **`Could not open requirements file`** — Run the install from inside the project folder: `cd path/to/slate-finder` then `pip3 install -r requirements.txt`.
-- **File not found / skipped clips** — FCPXML references media by path. If paths are relative, set **Media root** in the UI (or `--media-root` in CLI) to the folder that contains your footage.
-- **Vision API rate limits** — Use fewer parallel workers (e.g. 1–2) when using an OpenAI API key so you stay under tokens-per-minute limits.
-- **Whisper not available** — Install with `pip3 install openai-whisper`. First run downloads the model (~140 MB for base).
+`release.sh` signs with a Developer ID and notarizes the disk image when a `slate-finder-notary` keychain profile exists; the one-time setup command is at the top of the script.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
-
-## Final Cut Pro Workflow Extension
-
-`extension/` contains a panel that runs inside Final Cut Pro (Window ▸ Extensions ▸ Slate Finder), so there is no export / browser / re-import round trip.
-
-```bash
-cd extension
-./build.sh
-```
-
-This builds `extension/build/Slate Finder.app` and registers the extension. Restart Final Cut Pro the first time.
-
-- **Slate Finder.app** is the companion app. It starts `run_server.py` (no browser) and must stay running; the panel's **Start Server** button opens it for you.
-- **The panel** is sandboxed and does no analysis itself. Drag clips or an event from the Final Cut browser onto it; it posts their FCPXML to the local server and shows the log. The slate, "Action" and "Cut" are located automatically (no search window to set).
-- **Results** are saved to `~/Movies/Slate Finder/` and imported into the library and event the clips came from (found by matching the media in the open libraries), in the copy of Final Cut Pro the panel is running in. Untick *Import the result automatically* to drag the result chip onto an event yourself instead.
-
-**Slate reader.** The panel's *Slate reader* menu chooses who reads the slate:
-
-- **Apple Vision** — on this Mac, free, no key. Weak on handwritten slates.
-- **Claude** — needs an Anthropic API key (`slate_finder/claude_reader.py`, model `claude-opus-5-5`). Also reports when no slate is in the frame.
-- **OpenAI** — needs an OpenAI API key (the original GPT-4o-mini backend, plus its batch review).
-
-Keys are typed into the panel and stored in the login Keychain, one per provider; they are sent only to the local server, which passes them to the provider. If a call fails, the clip falls back to Apple Vision.
-
-Requires Xcode and Apple's Workflow Extension SDK.
-
-### Resets within a take
-
-*When a take resets* chooses what happens: **Do nothing** (resets are not looked for), **Add a marker**, or **Reject between the reset and the restart** (marker plus a reject range over the dead time). For the last two, the whole clip is transcribed (clips up to 20 minutes) to find restarts where the camera kept rolling:
-
-- **"Action" called again** → marker `Reset: Action called again`. If a reset call ("reset", "back to one", "going again", "still rolling") was heard before it, the stretch from that call to the new "Action" is rejected.
-- **Dialogue repeating** (the same run of five or more words, at least 8 seconds later) → marker `Reset? Dialogue repeats`. In reject mode the dead time runs from the reset call, or an actor stopping themselves ("I'm sorry", "my bad"), to one second before the restart. If nothing of the kind was heard, it runs from where the talking stopped before the restart.
-- Earlier attempts are never rejected, only the gap between them.
-
-### Scene / take correction
-
-Slate readings are repaired toward `<scene number><setup letter>` / `<take>` (e.g. `1ŽĞ` → `12G`), then checked against the clip and file name. When the name reads as scene-take (`12G-3`), it fills gaps, fixes look-alike misreads (`126` → `12G`) and wins outright conflicts, with a warning in the log.
-
-### Sending Slate Finder to someone else
-
-The development build runs this folder with the Mac's own Python and Homebrew's ffmpeg, so it only works here. A distribution build carries its own engine instead (Apple silicon only):
-
-```bash
-cd extension
-./bundle_backend.sh   # once: standalone Python + packages, and an LGPL ffmpeg built from source
-./release.sh          # build, sign with the Developer ID, package → dist/Slate Finder.dmg
-```
-
-`release.sh` notarizes the disk image when a `slate-finder-notary` keychain profile exists (see the top of the script for the one-time `notarytool store-credentials` command). Without notarization other Macs will refuse to open it.
-
-The recipient drags Slate Finder to Applications, opens it once, and finds it in Final Cut Pro under Window ▸ Extensions. The speech model (about 140 MB for Base) downloads the first time a clip is processed. `./build.sh` on its own goes back to the development build.
+MIT License. See [LICENSE](LICENSE). The licences of the software the app carries are listed in the app under *Slate Finder ▸ Acknowledgements…*.

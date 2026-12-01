@@ -62,11 +62,75 @@ _LEVEL_FILTER = "highpass=f=100,compand=attacks=0.02:decays=0.3:points=-80/-80|-
 _model_cache = {}
 
 
-def _get_model(model_name: str = "base"):
+_MODEL_LABELS = {"tiny": "Tiny", "base": "Base", "small": "Small"}
+
+
+def _model_file(model_name: str, on_log: Optional[Callable[[str], None]] = None) -> str:
+    """Where the model's weights are on this Mac, downloading them if need be.
+
+    The app carries the Base model (SLATE_FINDER_MODELS points at it), so the
+    default setup never goes online.  Any other model is downloaded once to
+    ~/.cache/whisper, with progress reported in the log.
+    """
+    import hashlib
+    import os
+    import urllib.request
+    import whisper
+
+    url = whisper._MODELS.get(model_name)
+    if not url:
+        return model_name                      # not a stock model: let Whisper resolve it
+    file_name = os.path.basename(url)
+    bundled = os.environ.get("SLATE_FINDER_MODELS", "")
+    cache = Path(os.path.expanduser("~/.cache/whisper"))
+    for folder in ([Path(bundled)] if bundled else []) + [cache]:
+        if (folder / file_name).is_file():
+            return str(folder / file_name)
+
+    def log(msg: str) -> None:
+        if on_log:
+            on_log(msg)
+
+    label = _MODEL_LABELS.get(model_name, model_name)
+    cache.mkdir(parents=True, exist_ok=True)
+    target, part = cache / file_name, cache / (file_name + ".part")
+    digest = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response, open(part, "wb") as out:
+            total = int(response.headers.get("Content-Length") or 0)
+            size = f"{total / 1e6:.0f} MB" if total else "size unknown"
+            log(f"[SPEECH] Downloading the {label} speech model ({size}). This happens once; "
+                f"it is kept on this Mac afterwards.")
+            done, next_mark = 0, 10
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if total and done * 100 // total >= next_mark:
+                    log(f"[SPEECH] Downloading the {label} speech model… {min(next_mark, 100)}%")
+                    next_mark += 10
+    except Exception as e:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Could not download the {label} speech model ({e}). Check the internet connection, "
+            f"or choose the Base model, which is built in.") from e
+    # The address of each model contains the checksum of its file.
+    if digest.hexdigest() != url.split("/")[-2]:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"The {label} speech model did not download correctly. Please try again.")
+    part.replace(target)
+    log(f"[SPEECH] {label} speech model ready")
+    return str(target)
+
+
+def _get_model(model_name: str = "base", on_log: Optional[Callable[[str], None]] = None):
     """Load and cache a Whisper model."""
     if model_name not in _model_cache:
         import whisper
-        _model_cache[model_name] = whisper.load_model(model_name)
+        _model_cache[model_name] = whisper.load_model(_model_file(model_name, on_log))
     return _model_cache[model_name]
 
 
@@ -346,7 +410,7 @@ def detect_action_cut(
         return ActionCutResult()
 
     result = ActionCutResult()
-    model = _get_model(model_name)
+    model = _get_model(model_name, on_log)
 
     tail_cap = min(tail_seconds, tail_cap_max)
     tail_slate = (

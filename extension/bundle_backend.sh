@@ -4,9 +4,10 @@
 #
 #   backend/python/   a relocatable CPython with the dependencies installed
 #   backend/bin/      ffmpeg and ffprobe, built here from source (LGPL)
+#   backend/models/   the Base speech model, so the app works with no internet
 #   backend/app/      the Slate Finder source (refreshed by build.sh)
 #
-# Run once (it downloads about 40 MB plus the Python packages and compiles
+# Run once (it downloads about 180 MB plus the Python packages and compiles
 # ffmpeg), then:  BUNDLE_BACKEND=1 ./build.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -57,6 +58,24 @@ if [ ! -x "$OUT/bin/ffmpeg" ]; then
     cp "$CACHE/ffmpeg-$FF_VER/COPYING.LGPLv2.1" "$OUT/bin/FFMPEG-LICENSE.txt"
 fi
 
+# ── Speech model ──────────────────────────────────────────────────────────
+# Whisper "base" (MIT licence), the default.  Carrying it means nothing is
+# downloaded when the app is first used.  The checksum is part of its address.
+MODEL_SHA="ed3a0b6b1c0edf879ad9b11b1af5a0e6ab5db9205f891f668f8b0e6c6326e34e"
+MODEL_URL="https://openaipublic.azureedge.net/main/whisper/models/${MODEL_SHA}/base.pt"
+mkdir -p "$OUT/models"
+if [ ! -f "$OUT/models/base.pt" ]; then
+    if [ ! -f "$CACHE/base.pt" ]; then
+        if [ -f "$HOME/.cache/whisper/base.pt" ]; then
+            cp "$HOME/.cache/whisper/base.pt" "$CACHE/base.pt"
+        else
+            curl -fL --progress-bar -o "$CACHE/base.pt" "$MODEL_URL"
+        fi
+    fi
+    echo "$MODEL_SHA  $CACHE/base.pt" | shasum -a 256 -c -
+    cp "$CACHE/base.pt" "$OUT/models/base.pt"
+fi
+
 # ── Trim ──────────────────────────────────────────────────────────────────
 find "$OUT/python" -name __pycache__ -type d -prune -exec rm -rf {} +
 find "$OUT/python" -type d \( -name tests -o -name test \) -path "*site-packages*" -prune -exec rm -rf {} + 2>/dev/null || true
@@ -67,5 +86,6 @@ echo
 # slate reader then fails silently.
 "$OUT/bin/ffmpeg" -hide_banner -encoders 2>/dev/null | grep -q " png " \
     || { echo "ERROR: this ffmpeg build cannot write PNG"; exit 1; }
+[ -f "$OUT/models/base.pt" ] || { echo "ERROR: the speech model is missing"; exit 1; }
 "$PY" -I -c 'import whisper, librosa, lxml, flask, anthropic, openai, Vision, PIL; print("python deps: ok")'
 du -sh "$OUT"
