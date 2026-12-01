@@ -116,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
 
-        let topRow = NSStackView(views: [statusLabel, NSView(), toggleButton])
+        let topRow = NSStackView(views: [statusLabel, NSView(), Support.makeCupButton(), toggleButton])
         let pathRow = NSStackView(views: [pathLabel, NSView(), chooseButton])
         let stack = NSStackView(views: [topRow, pathRow, hint, scroll])
         stack.orientation = .vertical
@@ -175,6 +175,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Actions
 
+    @objc func showAcknowledgements() {
+        if let url = Bundle.main.url(forResource: "Acknowledgements", withExtension: "txt") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func buyCoffee() { Support.openCoffee() }
+
     @objc func showWelcome() {
         window.makeKeyAndOrderFront(nil)
         if window.attachedSheet == nil { Welcome.present(on: window) }
@@ -211,8 +219,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let backend = bundledBackend {
             // Everything comes from inside the app; nothing on the Mac is assumed.
             p.executableURL = backend.appendingPathComponent("python/bin/python3")
+            // Python must not write its compiled-file cache inside the app: that
+            // would alter a signed bundle.  Keep it in the user's Caches folder.
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            let pycache = caches.appendingPathComponent("Slate Finder/pycache").path
             // -I: ignore PYTHON* variables and the user's own site-packages.
-            p.arguments = ["-I", "-u", backend.path + "/app/run_server.py"]
+            p.arguments = ["-I", "-X", "pycache_prefix=" + pycache, "-u", backend.path + "/app/run_server.py"]
             workingDirectory = backend.appendingPathComponent("app")
             env["PATH"] = backend.path + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
             env["FFMPEG_PATH"] = backend.path + "/bin/ffmpeg"
@@ -285,6 +298,12 @@ mainMenu.addItem(appItem)
 let appMenu = NSMenu()
 let welcomeItem = appMenu.addItem(withTitle: "Welcome to Slate Finder…", action: #selector(AppDelegate.showWelcome), keyEquivalent: "")
 welcomeItem.target = delegate
+let coffeeItem = appMenu.addItem(withTitle: "Buy Me a Coffee…", action: #selector(AppDelegate.buyCoffee), keyEquivalent: "")
+coffeeItem.target = delegate
+if Bundle.main.url(forResource: "Acknowledgements", withExtension: "txt") != nil {
+    let ackItem = appMenu.addItem(withTitle: "Acknowledgements…", action: #selector(AppDelegate.showAcknowledgements), keyEquivalent: "")
+    ackItem.target = delegate
+}
 appMenu.addItem(.separator())
 appMenu.addItem(withTitle: "Hide Slate Finder", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
 appMenu.addItem(.separator())

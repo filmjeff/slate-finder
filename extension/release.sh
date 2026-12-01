@@ -44,12 +44,51 @@ codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "Building the disk image…"
+VOLUME="Slate Finder"
 STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
+RW="$(mktemp -d)/rw.dmg"
+trap 'rm -rf "$STAGE" "$(dirname "$RW")"' EXIT
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
+mkdir "$STAGE/.background"
+cp Host/icon/dmg_background.tiff "$STAGE/.background/background.tiff"
 mkdir -p dist && rm -f "$DMG"
-hdiutil create -quiet -volname "Slate Finder" -srcfolder "$STAGE" -format ULMO "$DMG"
+
+# A writable image first, so Finder can be asked to lay the window out:
+# the app on the left, Applications on the right, the arrow between them.
+[ -d "/Volumes/$VOLUME" ] && hdiutil detach -quiet "/Volumes/$VOLUME" || true
+hdiutil create -quiet -volname "$VOLUME" -srcfolder "$STAGE" -format UDRW -fs HFS+ "$RW"
+hdiutil attach -quiet -noautoopen "$RW"
+if ! osascript <<APPLESCRIPT
+tell application "Finder"
+    tell disk "$VOLUME"
+        open
+        delay 1
+        set current view of container window to icon view
+        set toolbar visible of container window to false
+        set statusbar visible of container window to false
+        set bounds of container window to {200, 140, 860, 568}
+        set opts to icon view options of container window
+        set arrangement of opts to not arranged
+        set icon size of opts to 128
+        set text size of opts to 13
+        set background picture of opts to file ".background:background.tiff"
+        set position of item "Slate Finder.app" of container window to {180, 180}
+        set position of item "Applications" of container window to {480, 180}
+        close
+        open
+        update without registering applications
+        delay 2
+        close
+    end tell
+end tell
+APPLESCRIPT
+then
+    echo "WARNING: Finder could not lay out the window; the disk image will open as a plain folder."
+fi
+sync
+hdiutil detach -quiet "/Volumes/$VOLUME"
+hdiutil convert -quiet "$RW" -format ULMO -o "$DMG"
 codesign --force --timestamp --sign "$IDENTITY" "$DMG"
 
 if xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
