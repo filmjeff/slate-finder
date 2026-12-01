@@ -56,6 +56,9 @@ def _is_cut_word(w: str) -> bool:
     w = w.strip().lower().rstrip(".,!?;:")
     return w == "cut" or (w.startswith("cut") and len(w) <= 5)
 
+# Lifts quiet speech towards the level of the loud speech (see _hear_quiet).
+_LEVEL_FILTER = "highpass=f=100,compand=attacks=0.02:decays=0.3:points=-80/-80|-50/-20|-20/-8|0/-3"
+
 _model_cache = {}
 
 
@@ -71,8 +74,13 @@ def _extract_audio_segment(
     video_path: Path,
     start_sec: float,
     duration_sec: float,
+    level: bool = False,
 ) -> Optional[Path]:
-    """Extract a segment of audio as WAV for Whisper."""
+    """Extract a segment of audio as WAV for Whisper.
+
+    With *level*, quiet passages are lifted towards the loud ones, so a word
+    called from behind the camera is not lost under the dialogue.
+    """
     from .slate_detector import _get_ffmpeg
     ffmpeg = _get_ffmpeg()
 
@@ -86,6 +94,7 @@ def _extract_audio_segment(
         "-t", str(duration_sec),
         "-i", str(video_path),
         "-vn",
+        *(["-af", _LEVEL_FILTER] if level else []),
         "-acodec", "pcm_s16le",
         "-ar", "16000",
         "-ac", "1",
@@ -221,6 +230,85 @@ def _transcribe_segment(
         return None
 
 
+def _looks_looped(transcript: dict, is_word: Callable[[str], bool]) -> bool:
+    """True when the word being looked for comes three or more times in a row.
+
+    Whisper does this when it is given noise: it repeats a word from its
+    prompt ("Action. Action. Action…"), so none of them can be trusted.
+    """
+    run = 0
+    for seg in transcript.get("segments", []):
+        for word_info in seg.get("words") or []:
+            run = run + 1 if is_word(word_info.get("word") or "") else 0
+            if run >= 3:
+                return True
+    return False
+
+
+def _snap_to_sound(video_path: Path, t: float) -> Optional[float]:
+    """Where the sound nearest after *t* actually starts, or None if it is silent there.
+
+    Whisper places a word that follows a silence too early, sometimes by more
+    than a second, and can invent one where there is nothing at all.
+    """
+    try:
+        import numpy as np
+        import soundfile as sf
+    except ImportError:
+        return t
+    start = max(0.0, t - 3.0)
+    wav = _extract_audio_segment(video_path, start, 7.0)
+    if not wav:
+        return t
+    try:
+        y, sr = sf.read(str(wav), dtype="float32")
+    except Exception:
+        return t
+    finally:
+        wav.unlink(missing_ok=True)
+    if y.ndim > 1:
+        y = y.mean(axis=1)
+    hop = max(1, sr // 20)          # 50 ms
+    if len(y) < hop * 4:
+        return t
+    rms = np.array([np.sqrt(np.mean(y[i:i + hop] ** 2)) for i in range(0, len(y) - hop + 1, hop)])
+    floor = max(float(np.percentile(rms, 20)), 1e-6)
+    first = max(0, int((t - 0.3 - start) * 20))
+    last = min(len(rms), int((t + 2.5 - start) * 20) + 1)
+    for i in range(first, last):
+        if rms[i] >= floor * 3.2:   # 10 dB above the quiet around it
+            return max(t - 0.3, start + i / 20.0)
+    return None
+
+
+def _hear_quiet(
+    model, video_path: Path, start: float, dur: float,
+    find: Callable[[dict, float], Optional[float]],
+    is_word: Callable[[str], bool],
+    on_log: Optional[Callable[[str], None]] = None,
+) -> Optional[float]:
+    """Listen to a stretch again with the levels evened out.
+
+    "Action" and "Cut" are often called from well off the microphone and sit
+    far below the dialogue.  Evening the levels lets Whisper hear them, but
+    also makes it more willing to invent words in silence, so a result is
+    only kept when the word is not looping and there is real sound there.
+    """
+    wav = _extract_audio_segment(video_path, start, dur, level=True)
+    if not wav:
+        return None
+    try:
+        transcript = _transcribe_segment(model, wav, on_log)
+    finally:
+        wav.unlink(missing_ok=True)
+    if not transcript or _looks_looped(transcript, is_word):
+        return None
+    t = find(transcript, start)
+    if t is None:
+        return None
+    return _snap_to_sound(video_path, t)
+
+
 def detect_action_cut(
     video_path: Path,
     head_seconds: float = 30.0,
@@ -343,7 +431,38 @@ def detect_action_cut(
                     if tail_use != tail_wav:
                         tail_use.unlink(missing_ok=True)
 
+    # Second listen, levels evened out, for whichever word was not heard.
+    short = 2 < duration <= 35.0
+    if not result.has_action:
+        if short:
+            a_start, a_dur = 0.0, duration
+        elif action_after_slate is not None and action_after_slate >= 0 and not tail_slate:
+            a_start = max(0.0, action_after_slate)
+            a_dur = min(action_window, head_seconds, duration - a_start)
+        else:
+            a_start, a_dur = 0.0, min(head_seconds, head_cap, duration)
+        if a_dur > 0.5:
+            t = _hear_quiet(model, video_path, a_start, a_dur, _find_action_in_transcript, _is_action_word, on_log)
+            if t is not None:
+                result.action_time = t
+                log(f"[SPEECH] \"Action\" at {t:.2f}s (called quietly)")
+    if not result.has_cut and tail_cap > 0 and duration > 2:
+        if short:
+            c_start, c_end = 0.0, duration
+        else:
+            c_end = action_after_slate if tail_slate else duration
+            c_start = max(0.0, c_end - tail_cap)
+        if c_end - c_start > 0.5:
+            t = _hear_quiet(model, video_path, c_start, c_end - c_start, _find_last_cut_in_transcript, _is_cut_word, on_log)
+            if t is not None and (result.action_time is None or t > result.action_time):
+                result.cut_time = t
+                log(f"[SPEECH] \"Cut\" at {t:.2f}s (called quietly)")
+
     if not result.has_action and not result.has_cut:
-        log("[SPEECH] No \"Action\" or \"Cut\" detected")
+        log("[SPEECH] No \"Action\" or \"Cut\" heard; nothing rejected on this clip")
+    elif not result.has_action:
+        log("[SPEECH] No \"Action\" heard; the start of the clip is left as it is")
+    elif not result.has_cut:
+        log("[SPEECH] No \"Cut\" heard; the end of the clip is left as it is")
 
     return result
