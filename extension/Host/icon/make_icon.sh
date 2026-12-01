@@ -20,3 +20,9 @@ xcrun swift make_icon.swift
 make_icns icon_1024.png AppIcon.icns
 xcrun swift make_icon.swift glyph
 make_icns glyph_1024.png ExtensionIcon.icns
+
+# Disk image window background, as one file holding the 1x and 2x pictures.
+xcrun swift make_dmg_background.swift 1 dmg_background.png
+xcrun swift make_dmg_background.swift 2 dmg_background@2x.png
+tiffutil -cathidpicheck dmg_background.png dmg_background@2x.png -out dmg_background.tiff 2>/dev/null
+echo "Wrote $(pwd)/dmg_background.tiff"

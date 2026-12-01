@@ -68,7 +68,14 @@ enum Welcome {
         rows += does.map(row)
         rows += [spacer(2), heading("What it adds to your Mac")]
         rows += adds.map(row)
-        rows += [spacer(6), button]
+        // One quiet line: the app is free, and here is how to say thanks.
+        let coffee = NSButton(title: "", target: closer, action: #selector(SheetCloser.coffee))
+        coffee.isBordered = false
+        coffee.attributedTitle = NSAttributedString(
+            string: "Slate Finder is free. If it saves you time, buy me a coffee ☕",
+            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+        coffee.toolTip = "Opens buymeacoffee.com in your browser"
+        rows += [spacer(6), button, coffee]
 
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical
@@ -77,7 +84,7 @@ enum Welcome {
         stack.setCustomSpacing(4, after: title)
         stack.edgeInsets = NSEdgeInsets(top: 34, left: 44, bottom: 28, right: 44)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for view in rows where !(view === icon || view === button) {
+        for view in rows where !(view === icon || view === button || view === coffee) {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -88).isActive = true
         }
 
@@ -144,6 +151,8 @@ private final class SheetCloser: NSObject {
         self.sheet = sheet
         self.parent = parent
     }
+    @objc func coffee() { Support.openCoffee() }
+
     @objc func close() {
         guard let sheet, let parent else { return }
         parent.endSheet(sheet)

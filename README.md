@@ -2,6 +2,8 @@
 
 Detect slates (clapperboards) in video footage and add markers directly to your FCPXML **without creating duplicate clips**. Markers are injected into existing clip elements.
 
+Slate Finder is free. If it saves you time, you can [buy me a coffee](https://buymeacoffee.com/b2fhmmps6yc).
+
 ## Workflow
 
 ```

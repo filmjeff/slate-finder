@@ -32,7 +32,7 @@ mkdir -p "$APP/Contents/MacOS" "$APPEX/Contents/MacOS"
 echo "Compiling companion app…"
 xcrun swiftc -O -swift-version 5 -sdk "$MACOS_SDK" -target "$TARGET" \
     -module-name SlateFinderHost \
-    Host/main.swift Host/Welcome.swift -o "$APP/Contents/MacOS/Slate Finder"
+    Host/main.swift Host/Welcome.swift Host/Support.swift -o "$APP/Contents/MacOS/Slate Finder"
 
 echo "Compiling workflow extension…"
 # Entry point comes from Apple's libProExtension.a (_ProExtensionMain), which
@@ -61,6 +61,10 @@ if [ "${BUNDLE_BACKEND:-0}" = "1" ]; then
     rm -rf backend/app && mkdir -p backend/app
     rsync -a --exclude __pycache__ ../slate_finder ../static ../run_server.py ../LICENSE backend/app/
     rsync -a backend/ "$APP/Contents/Resources/backend/"
+    # Licences of everything the app carries, and Slate Finder's own.
+    backend/python/bin/python3 -I make_notices.py backend/bin/FFMPEG-LICENSE.txt \
+        "$APP/Contents/Resources/Acknowledgements.txt"
+    cp ../LICENSE "$APP/Contents/Resources/LICENSE.txt"
 fi
 # Tell the companion app where run_server.py lives.
 /usr/libexec/PlistBuddy -c "Set :SlateFinderProjectPath $PROJECT_DIR" "$APP/Contents/Info.plist"
