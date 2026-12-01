@@ -1,4 +1,5 @@
-// First-run welcome: what Slate Finder does and what it puts on the Mac.
+// First-run welcome: what Slate Finder does, that it works locally by default,
+// what it puts on the Mac and the only times it goes online.
 // Shown once as a sheet on the main window, and again from the app menu.
 
 import Cocoa
@@ -24,26 +25,40 @@ enum Welcome {
     ]
 
     private static let adds: [Item] = [
-        Item(symbol: "puzzlepiece.extension", title: "A Final Cut Pro extension",
-             detail: "Open it from Window ▸ Extensions ▸ Slate Finder. Keep this app running while you use it."),
-        Item(symbol: "arrow.down.circle", title: "A speech model, the first time you use it",
-             detail: "Downloaded once to your home folder: 75 MB to 460 MB, depending on the model you pick."),
-        Item(symbol: "folder", title: "A Slate Finder folder in Movies",
-             detail: "A copy of each result is saved there before it goes back to Final Cut Pro."),
-        Item(symbol: "lock", title: "Your footage stays on this Mac",
-             detail: "Unless you choose Claude or OpenAI to read slates. Then single frames are sent to that service with your own API key, which is kept in your Keychain."),
+        Item(symbol: "puzzlepiece.extension", title: "A Final Cut Pro extension and a folder in Movies",
+             detail: "Open it from Window ▸ Extensions ▸ Slate Finder and keep this app running. Results are also saved in Movies ▸ Slate Finder."),
     ]
 
-    static func present(on window: NSWindow) {
-        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 10),
+    /// The only times anything leaves or reaches this Mac.
+    private static let online: [Item] = [
+        Item(symbol: "hand.tap", title: "Only if you choose it",
+             detail: "Pick Claude or OpenAI to read slates and still frames of the slate go to that service. No audio or video. The Tiny and Small speech models download once; Base is built in."),
+        Item(symbol: "arrow.triangle.2.circlepath", title: "To look for a new version",
+             detail: "Once a day it asks GitHub for the latest version number. Nothing about you or your footage is sent, and nothing is installed."),
+    ]
+
+    static func present(on window: NSWindow, completion: (() -> Void)? = nil) {
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 10),
                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         sheet.titleVisibility = .hidden
         sheet.titlebarAppearsTransparent = true
+        let closer = SheetCloser(sheet: sheet, parent: window)
+        objc_setAssociatedObject(sheet, &closerKey, closer, .OBJC_ASSOCIATION_RETAIN)
+        let content = makeContent(closer: closer)
+        sheet.contentView = content
+        sheet.setContentSize(content.fittingSize)
+        window.beginSheet(sheet) { _ in
+            UserDefaults.standard.set(true, forKey: seenKey)
+            completion?()
+        }
+    }
 
+    /// The welcome screen's contents.  *closer* receives the button presses.
+    static func makeContent(closer: NSObject) -> NSView {
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        icon.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 64).isActive = true
 
         let title = NSTextField(labelWithString: "Welcome to Slate Finder")
         title.font = .systemFont(ofSize: 26, weight: .bold)
@@ -54,20 +69,27 @@ enum Welcome {
         subtitle.textColor = .secondaryLabelColor
         subtitle.alignment = .center
 
-        let button = NSButton(title: "Continue", target: nil, action: nil)
+        let button = NSButton(title: "Continue", target: closer, action: #selector(SheetCloser.close))
         button.bezelStyle = .rounded
         button.controlSize = .large
         button.keyEquivalent = "\r"
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
-        let closer = SheetCloser(sheet: sheet, parent: window)
-        button.target = closer
-        button.action = #selector(SheetCloser.close)
-        objc_setAssociatedObject(sheet, &closerKey, closer, .OBJC_ASSOCIATION_RETAIN)
 
-        var rows: [NSView] = [icon, title, subtitle, spacer(6)]
+        let updates = NSButton(checkboxWithTitle: "Check for updates automatically",
+                               target: closer, action: #selector(SheetCloser.toggleUpdates(_:)))
+        updates.state = Updates.automatic ? .on : .off
+        updates.font = .systemFont(ofSize: 12)
+        let updatesRow = NSStackView(views: [updates, NSView()])
+        updatesRow.edgeInsets = NSEdgeInsets(top: 0, left: 46, bottom: 0, right: 0)
+
+        let local = localCallout()
+        var rows: [NSView] = [icon, title, subtitle, local]
         rows += does.map(row)
-        rows += [spacer(2), heading("What it adds to your Mac")]
+        rows += [heading("What it adds to your Mac")]
         rows += adds.map(row)
+        rows += [heading("When it goes online")]
+        rows += online.map(row)
+        rows += [updatesRow]
         // One quiet line: the app is free, and here is how to say thanks.
         let coffee = NSButton(title: "", target: closer, action: #selector(SheetCloser.coffee))
         coffee.isBordered = false
@@ -75,17 +97,20 @@ enum Welcome {
             string: "Slate Finder is free. If it saves you time, buy me a coffee ☕",
             attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
         coffee.toolTip = "Opens buymeacoffee.com in your browser"
-        rows += [spacer(6), button, coffee]
+        rows += [spacer(2), button, coffee]
 
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical
         stack.alignment = .centerX
-        stack.spacing = 12
+        stack.spacing = 10
         stack.setCustomSpacing(4, after: title)
-        stack.edgeInsets = NSEdgeInsets(top: 34, left: 44, bottom: 28, right: 44)
+        stack.setCustomSpacing(14, after: subtitle)
+        stack.setCustomSpacing(14, after: local)
+        stack.setCustomSpacing(4, after: rows[rows.count - 5])   // the checkbox sits under its row
+        stack.edgeInsets = NSEdgeInsets(top: 28, left: 40, bottom: 22, right: 40)
         stack.translatesAutoresizingMaskIntoConstraints = false
         for view in rows where !(view === icon || view === button || view === coffee) {
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -88).isActive = true
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -80).isActive = true
         }
 
         let content = NSView()
@@ -95,13 +120,51 @@ enum Welcome {
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            content.widthAnchor.constraint(equalToConstant: 480),
+            content.widthAnchor.constraint(equalToConstant: 500),
         ])
-        sheet.contentView = content
-        sheet.setContentSize(content.fittingSize)
-        window.beginSheet(sheet) { _ in
-            UserDefaults.standard.set(true, forKey: seenKey)
-        }
+        return content
+    }
+
+    /// The headline promise, set apart from the rest: local unless you say otherwise.
+    private static func localCallout() -> NSView {
+        let image = NSImage(systemSymbolName: "lock.shield.fill", accessibilityDescription: nil) ?? NSImage()
+        let symbol = NSImageView(image: image)
+        symbol.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 26, weight: .regular)
+        symbol.contentTintColor = .systemGreen
+        symbol.widthAnchor.constraint(equalToConstant: 34).isActive = true
+
+        let title = NSTextField(labelWithString: "Everything runs on this Mac")
+        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        let detail = NSTextField(wrappingLabelWithString:
+            "As it comes, Slate Finder reads slates, listens for “Action” and “Cut” and marks your clips "
+            + "right here. No account, no internet needed, and your footage is never uploaded.")
+        detail.font = .systemFont(ofSize: 12)
+        detail.textColor = .labelColor
+        let text = NSStackView(views: [title, detail])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 2
+
+        let inner = NSStackView(views: [symbol, text])
+        inner.orientation = .horizontal
+        inner.alignment = .centerY
+        inner.spacing = 12
+        inner.translatesAutoresizingMaskIntoConstraints = false
+
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 12
+        box.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.13).cgColor
+        box.layer?.borderWidth = 1
+        box.layer?.borderColor = NSColor.systemGreen.withAlphaComponent(0.35).cgColor
+        box.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
+            inner.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
+            inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -12),
+        ])
+        return box
     }
 
     private static func spacer(_ height: CGFloat) -> NSView {
@@ -144,7 +207,7 @@ enum Welcome {
 
 private var closerKey: UInt8 = 0
 
-private final class SheetCloser: NSObject {
+final class SheetCloser: NSObject {
     private weak var sheet: NSWindow?
     private weak var parent: NSWindow?
     init(sheet: NSWindow, parent: NSWindow) {
@@ -152,6 +215,8 @@ private final class SheetCloser: NSObject {
         self.parent = parent
     }
     @objc func coffee() { Support.openCoffee() }
+
+    @objc func toggleUpdates(_ sender: NSButton) { Updates.automatic = sender.state == .on }
 
     @objc func close() {
         guard let sheet, let parent else { return }

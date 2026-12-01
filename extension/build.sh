@@ -32,7 +32,7 @@ mkdir -p "$APP/Contents/MacOS" "$APPEX/Contents/MacOS"
 echo "Compiling companion app…"
 xcrun swiftc -O -swift-version 5 -sdk "$MACOS_SDK" -target "$TARGET" \
     -module-name SlateFinderHost \
-    Host/main.swift Host/Welcome.swift Host/Support.swift -o "$APP/Contents/MacOS/Slate Finder"
+    Host/main.swift Host/Welcome.swift Host/Support.swift Host/Updates.swift -o "$APP/Contents/MacOS/Slate Finder"
 
 echo "Compiling workflow extension…"
 # Entry point comes from Apple's libProExtension.a (_ProExtensionMain), which
@@ -55,6 +55,7 @@ cp Extension/Info.plist "$APPEX/Contents/Info.plist"
 # A distribution build carries its own backend (see bundle_backend.sh).
 if [ "${BUNDLE_BACKEND:-0}" = "1" ]; then
     [ -x backend/python/bin/python3 ] || { echo "No backend/ — run ./bundle_backend.sh first"; exit 1; }
+    [ -f backend/models/base.pt ] || { echo "No speech model in backend/ — run ./bundle_backend.sh again"; exit 1; }
     echo "Copying bundled backend…"
     mkdir -p "$APP/Contents/Resources"
     # Refresh the source so the bundle always matches the project.

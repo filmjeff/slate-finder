@@ -251,7 +251,7 @@ def detect_resets(
         return [], first_action
     wav_use = _preprocess_audio_for_speech(wav)
     try:
-        transcript = _get_model(model_name).transcribe(
+        transcript = _get_model(model_name, on_log).transcribe(
             str(wav_use),
             word_timestamps=True,
             language="en",
