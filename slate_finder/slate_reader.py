@@ -16,7 +16,7 @@ import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 
 # ── Data ─────────────────────────────────────────────────────────────
@@ -29,6 +29,7 @@ class SlateInfo:
     roll: str = ""
     raw_text: str = ""
     method: str = ""
+    seen: bool = False      # a slate was recognised in the frame (on-device reader)
 
     @property
     def label(self) -> str:
@@ -770,6 +771,87 @@ def _read_via_easyocr(frame_path: Path) -> SlateInfo:
 #  Public API
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+def slate_score_at(video_path: Path, time_sec: float, expect_scene: str = "") -> float:
+    """How clearly a slate shows in the frame at *time_sec* (0 = not at all).
+
+    Used by the detector to tell a real clap from any other sharp sound.
+    Runs on this Mac only; one quick pass, no enlargement.
+    """
+    from . import slate_vision
+    frame = _extract_frame(video_path, time_sec)
+    if frame is None:
+        return 0.0
+    try:
+        return slate_vision.read_frame(frame, expect_scene, try_enhanced=False).score
+    finally:
+        frame.unlink(missing_ok=True)
+
+
+def can_see_slates() -> bool:
+    """True if this machine can check a frame for a slate without the network."""
+    from . import slate_vision
+    return slate_vision.is_available()
+
+
+def _read_on_device(
+    video_path: Path,
+    times: List[float],
+    have: Dict[float, Path],
+    log: Callable[[str], None],
+    production: Optional[ProductionContext],
+    expect_scene: str,
+) -> Optional[SlateInfo]:
+    """Read the slate with Apple Vision from several frames and merge them.
+
+    Returns None if Vision could not be run at all (the caller falls back to
+    the older text-only reading); otherwise a SlateInfo, empty when no frame
+    showed a slate.
+    """
+    from . import slate_vision
+    readings = []
+    extracted: List[Path] = []
+    try:
+        for t in times:
+            frame = have.get(t)
+            if frame is None:
+                frame = _extract_frame(video_path, t)
+                if frame is None:
+                    continue
+                extracted.append(frame)
+            try:
+                reading = slate_vision.read_frame(frame, expect_scene)
+            except Exception as e:
+                log(f"[OCR]   Apple Vision frame error at t={t:.1f}s: {e}")
+                continue
+            if reading.visible:
+                log(f"[OCR]   On-device @ t={t:.2f}s → scene='{reading.scene}' "
+                    f"take='{reading.take}' roll='{reading.roll}'")
+            else:
+                log(f"[OCR]   On-device @ t={t:.2f}s → no slate recognised")
+            readings.append(reading)
+    finally:
+        for f in extracted:
+            f.unlink(missing_ok=True)
+    if not readings:
+        return None
+    merged = slate_vision.combine(readings)
+    if not merged.visible:
+        return SlateInfo(method="apple_vision")
+    if production is not None:
+        production.update(film_name=merged.production, director=merged.director,
+                          camera_op=merged.camera_op, date=merged.date)
+    info = SlateInfo(
+        scene=merged.scene,
+        take=_sanitize_take_roll(merged.take),
+        roll=_sanitize_take_roll(merged.roll),
+        raw_text=merged.raw_text[:400],
+        method="apple_vision",
+        seen=True,
+    )
+    apply_slate_conventions(info)
+    return info
+
+
 def read_slate(
     video_path: Path,
     clap_time: float,
@@ -777,6 +859,8 @@ def read_slate(
     on_log: Optional[Callable[[str], None]] = None,
     production: Optional[ProductionContext] = None,
     provider: str = "auto",
+    frame_times: Optional[List[float]] = None,
+    expect_scene: str = "",
 ) -> SlateInfo:
     """Extract scene/take metadata from the clapperboard near *clap_time*.
 
@@ -809,7 +893,18 @@ def read_slate(
     else:  # "openai" or "auto"
         key = api_key or os.environ.get("OPENAI_API_KEY", "")
         claude_key = ""
-    candidates = _candidate_times(clap_time)
+    # *frame_times* are frames already known to show the slate (clearest
+    # first); without them, guess from where the clap was heard.
+    if frame_times:
+        # The board is only still for a few frames; read its neighbours as
+        # well, so each value is settled by several looks rather than one.
+        candidates = list(frame_times[:2])
+        for t in frame_times[:2]:
+            candidates += [t + 0.1, t - 0.1]
+        candidates += list(frame_times[2:])
+    else:
+        candidates = [max(0.0, clap_time), clap_time + 0.15] + _candidate_times(clap_time)
+    candidates = list(dict.fromkeys(round(max(0.0, t), 2) for t in candidates))
     # When we already have production context, one frame is enough (faster)
     max_frames = 1 if (production and production.has_data) else 2
 
@@ -903,9 +998,19 @@ def read_slate(
                     log(f"[OCR]   Vision API error: {e} — falling back to local OCR")
                     api_ok = False
 
-        # ── Preprocess frames once for local backends ─────────────
+        # ── On this Mac: read by where the text sits on the board ──
         use_apple = is_apple_vision_available()
         use_easyocr = is_easyocr_available() and not use_apple
+
+        if use_apple:
+            try:
+                local = _read_on_device(video_path, candidates[:6], dict(raw_frames), log,
+                                        production, expect_scene)
+            except Exception as e:
+                log(f"[OCR]   On-device reading failed ({e}); trying plain text recognition")
+                local = None
+            if local is not None:
+                return local
 
         if use_apple or use_easyocr:
             for t, frame in raw_frames:

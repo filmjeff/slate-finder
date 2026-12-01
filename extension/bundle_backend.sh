@@ -43,10 +43,12 @@ if [ ! -x "$OUT/bin/ffmpeg" ]; then
     rm -rf "$CACHE/ffmpeg-$FF_VER" && tar -xJf "$CACHE/$FF_FILE" -C "$CACHE"
     ( cd "$CACHE/ffmpeg-$FF_VER"
       # Native decoders only, so there is nothing else to link or license.
+      # zlib is the one exception: it ships with macOS and PNG needs it.
       ./configure --prefix="$CACHE/ffmpeg-out" \
           --disable-debug --disable-doc --disable-ffplay \
           --disable-shared --enable-static \
           --disable-autodetect --enable-videotoolbox --enable-audiotoolbox \
+          --enable-zlib \
           --disable-x86asm --extra-cflags="-mmacosx-version-min=13.0" \
           --extra-ldflags="-mmacosx-version-min=13.0" >/dev/null
       make -j"$(sysctl -n hw.ncpu)" >/dev/null
@@ -61,5 +63,9 @@ find "$OUT/python" -type d \( -name tests -o -name test \) -path "*site-packages
 
 echo
 "$OUT/bin/ffmpeg" -version | head -1
+# Slate frames are written as PNG; without zlib ffmpeg cannot, and every
+# slate reader then fails silently.
+"$OUT/bin/ffmpeg" -hide_banner -encoders 2>/dev/null | grep -q " png " \
+    || { echo "ERROR: this ffmpeg build cannot write PNG"; exit 1; }
 "$PY" -I -c 'import whisper, librosa, lxml, flask, anthropic, openai, Vision, PIL; print("python deps: ok")'
 du -sh "$OUT"

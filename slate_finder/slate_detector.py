@@ -7,8 +7,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import librosa
 import numpy as np
@@ -462,6 +463,17 @@ def detect_slate_auto(
     the picture changes abruptly at the same instant.  Returns the single
     best candidate, or an empty list.
     """
+    ranked = _ranked_candidates(video_path, sample_rate, threshold_std, method)
+    return ranked[:1]
+
+
+def _ranked_candidates(
+    video_path: Path,
+    sample_rate: int = 22050,
+    threshold_std: float = 3.0,
+    method: str = "both",
+) -> list[float]:
+    """Every plausible clap in the clip, most likely first."""
     duration = _get_video_duration(video_path) or 0.0
 
     if method == "visual":
@@ -469,7 +481,7 @@ def detect_slate_auto(
         found = detect_slates_visual(
             video_path, head_seconds=head, tail_seconds=tail, threshold_std=threshold_std,
         )
-        return found[:1]
+        return found
 
     try:
         y, sr = extract_audio_from_video(video_path, sample_rate)
@@ -501,7 +513,74 @@ def detect_slate_auto(
             checked.append((score, t))
         scored = sorted(checked + scored[4:], reverse=True)
 
-    return [scored[0][1]] if scored else []
+    return [t for _, t in scored]
+
+
+@dataclass
+class SlateFind:
+    """Where the slate is, and whether it was actually seen there."""
+    time: float
+    seen: bool = False                      # a slate was recognised in the picture
+    checked: bool = False                   # the picture was looked at at all
+    frame_times: list = field(default_factory=list)   # frames showing it, clearest first
+
+
+# Frames looked at around a clap, in seconds from it.  The board is usually
+# in shot just before the sticks close and for a moment after.
+_LOOK_OFFSETS = (0.0, 0.15, -0.4, -1.0, -2.0)
+_MAX_CLAPS_CHECKED = 6
+
+
+def find_slate_auto(
+    video_path: Path,
+    sample_rate: int = 22050,
+    threshold_std: float = 3.0,
+    method: str = "both",
+    see: Optional[Callable[[Path, float], float]] = None,
+    visible_score: float = 2.0,
+) -> Optional[SlateFind]:
+    """Find the slate, and confirm it by looking at the picture.
+
+    A loud, sharp sound is only a candidate: doors, props and dropped
+    equipment make the same noise.  *see(video_path, time)* scores how
+    clearly a slate shows in the frame at that time; candidates are tried
+    most likely first and the first one with a slate in shot wins.
+
+    With no *see* (nothing on this machine can read a frame) the most likely
+    clap is returned unchecked.  If the picture was checked and no candidate
+    showed a slate, the most likely clap is still returned, with
+    ``seen=False``, so the caller can say so.
+    """
+    times = _ranked_candidates(video_path, sample_rate, threshold_std, method)
+    # Clips are often cut right at the clap, so look at the very start even
+    # when nothing was heard there.
+    if not any(t < 1.0 for t in times):
+        times.insert(min(1, len(times)), 0.0)
+    if not times:
+        return None
+    if see is None:
+        return SlateFind(time=times[0])
+
+    duration = _get_video_duration(video_path) or 0.0
+    looked: set = set()
+    for t in times[:_MAX_CLAPS_CHECKED]:
+        hits: list = []
+        for offset in _LOOK_OFFSETS:
+            # A clap in the first moments of the file: look at the first frame too.
+            at = round(max(0.0, t + offset), 2)
+            if (duration and at > duration - 0.05) or at in looked:
+                continue
+            looked.add(at)
+            try:
+                score = see(video_path, at)
+            except Exception:
+                continue
+            if score >= visible_score:
+                hits.append((score, at))
+        if hits:
+            hits.sort(reverse=True)
+            return SlateFind(time=t, seen=True, checked=True, frame_times=[at for _, at in hits])
+    return SlateFind(time=times[0], seen=False, checked=True)
 
 
 def detect_slates_from_audio(audio_path: Path, **kwargs) -> list[float]:
