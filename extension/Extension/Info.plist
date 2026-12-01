@@ -19,13 +19,13 @@
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
-	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>1.0.1</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>MacOSX</string>
 	</array>
+	<key>CFBundleVersion</key>
+	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSAppTransportSecurity</key>
@@ -40,20 +40,20 @@
 		<key>ProExtensionPrincipalViewControllerClass</key>
 		<string>SlateFinderViewController</string>
 	</dict>
-	<key>ProExtensionAttributes</key>
-	<dict>
-		<key>ProExtensionName</key>
-		<string>Slate Finder</string>
-		<key>ContentViewMinimumWidth</key>
-		<integer>420</integer>
-		<key>ContentViewMinimumHeight</key>
-		<integer>580</integer>
-		<key>ContentViewMaximumWidth</key>
-		<integer>800</integer>
-		<key>ContentViewMaximumHeight</key>
-		<integer>1200</integer>
-	</dict>
 	<key>NSViewClipsToBounds</key>
 	<true/>
+	<key>ProExtensionAttributes</key>
+	<dict>
+		<key>ContentViewMaximumHeight</key>
+		<integer>1200</integer>
+		<key>ContentViewMaximumWidth</key>
+		<integer>800</integer>
+		<key>ContentViewMinimumHeight</key>
+		<integer>580</integer>
+		<key>ContentViewMinimumWidth</key>
+		<integer>420</integer>
+		<key>ProExtensionName</key>
+		<string>Slate Finder</string>
+	</dict>
 </dict>
 </plist>

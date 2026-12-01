@@ -25,14 +25,18 @@ from .fcpxml_parser import (
     inject_reset_events,
     MediaAsset,
 )
-from .slate_detector import detect_slate_auto, detect_slates_from_video
+from .slate_detector import SlateFind, detect_slates_from_video, find_slate_auto
 from .slate_reader import (
     apply_slate_conventions,
     reconcile_with_clip_name,
     ProductionContext,
     SlateInfo,
     available_backends,
+    can_see_slates,
+    normalize_scene,
+    normalize_take,
     is_ocr_available,
+    slate_score_at,
     scene_take_from_clip_name,
     read_slate,
     _sanitize_take_roll,
@@ -118,6 +122,7 @@ def run_pipeline(
         log(f"[INFO] Whisper ({whisper_model}) — will detect Action/Cut for reject ranges")
 
     total_assets = len(assets)
+    tally = {"slate": 0, "name": 0, "none": 0}   # where scene/take came from
 
     production_ctx = ProductionContext()
 
@@ -153,11 +158,18 @@ def run_pipeline(
         """Detect slates and read metadata — no speech."""
         log(f"[DETECT] {tag} Scanning {asset.name}...")
 
+        named = scene_take_from_clip_name(asset.name) or scene_take_from_clip_name(path.stem)
+        expect_scene = named[0] if named else ""
+        find: Optional[SlateFind] = None
         try:
             if auto_search:
-                detections = detect_slate_auto(
-                    path, threshold_std=threshold_std, method=method,
-                )
+                # Each candidate clap is checked against the picture, so a
+                # door slam is not taken for the sticks.
+                see = None
+                if can_see_slates():
+                    see = lambda p, t: slate_score_at(p, t, expect_scene)  # noqa: E731
+                find = find_slate_auto(path, threshold_std=threshold_std, method=method, see=see)
+                detections = [find.time] if find else []
             else:
                 detections = detect_slates_from_video(
                     path,
@@ -171,16 +183,25 @@ def run_pipeline(
             return None
 
         where = ", ".join(f"{d:.1f}s" for d in detections)
-        log(f"[DETECT] {tag} Found {len(detections)} slate(s) in {asset.name}"
-            + (f" at {where}" if where else ""))
+        if find is not None and find.checked and not find.seen:
+            log(f"[DETECT] {tag} {asset.name}: no slate recognised in the picture at any clap; "
+                f"marking the likeliest clap, {find.time:.1f}s, unconfirmed")
+        elif find is not None and find.seen:
+            log(f"[DETECT] {tag} Slate seen in {asset.name} at {find.time:.1f}s")
+        else:
+            log(f"[DETECT] {tag} Found {len(detections)} slate(s) in {asset.name}"
+                + (f" at {where}" if where else ""))
 
         det_with_info: list = []
         for det_sec in detections:
             slate_info = None
             if ocr_ok:
                 try:
-                    slate_info = read_slate(path, det_sec, api_key=api_key, on_log=log,
-                                            production=production_ctx, provider=ocr_provider)
+                    slate_info = read_slate(
+                        path, det_sec, api_key=api_key, on_log=log,
+                        production=production_ctx, provider=ocr_provider,
+                        frame_times=find.frame_times if find and find.seen else None,
+                        expect_scene=expect_scene)
                 except Exception as e:
                     log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → error: {e}")
             if slate_info is None:
@@ -188,6 +209,7 @@ def run_pipeline(
 
             # Repair OCR slips using slating conventions (<scene><letter> / <take>),
             # then check the result against the clip name and the file name.
+            read_scene, read_take = slate_info.scene, slate_info.take
             notes = apply_slate_conventions(slate_info)
             notes += reconcile_with_clip_name(slate_info, asset.name, path.stem)
             for note in notes:
@@ -196,11 +218,28 @@ def run_pipeline(
                 else:
                     log(f"[OCR] {tag} {asset.name}: {note}")
 
+            # Say plainly where the scene and take came from.
+            if ocr_ok:
+                if (read_scene and read_take and slate_info.scene == normalize_scene(read_scene)
+                        and slate_info.take == normalize_take(read_take)):
+                    tally["slate"] += 1
+                elif slate_info.has_data:
+                    tally["name"] += 1
+                    what = "part of the slate" if (read_scene or read_take) else "the slate"
+                    log(f"[OCR] {tag} {asset.name}: could not read {what}; "
+                        "the rest comes from the clip name")
+                else:
+                    tally["none"] += 1
+                    log(f"[OCR] {tag} {asset.name}: could not read the slate, and the clip name "
+                        "carries no scene/take — Scene and Take are left blank"
+                        + ("" if ocr_provider == "claude" else
+                           ". Claude (Slate reader menu) reads handwritten slates more reliably"))
+            if find is not None and find.checked and not find.seen and not slate_info.raw_text:
+                slate_info.raw_text = "Clap heard here; no slate recognised in the picture"
+
             if slate_info.has_data:
                 log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → {slate_info.label} ({slate_info.method})")
             else:
-                if ocr_ok:
-                    log(f"[OCR] {tag} {asset.name} @ {det_sec:.1f}s → no scene/take parsed")
                 if not slate_info.raw_text:
                     slate_info = None
             det_with_info.append((det_sec, slate_info))
@@ -372,6 +411,15 @@ def run_pipeline(
     else:
         time_str = f"{secs}s"
     log(f"[DONE] Complete — {total_markers} marker(s) added")
+    if ocr_ok and sum(tally.values()):
+        parts = []
+        if tally["slate"]:
+            parts.append(f"{tally['slate']} read from the slate")
+        if tally["name"]:
+            parts.append(f"{tally['name']} completed from the clip name")
+        if tally["none"]:
+            parts.append(f"{tally['none']} left blank")
+        log("[DONE] Scene/take: " + ", ".join(parts))
     log(f"[DONE] Processing time: {time_str}")
 
     return total_markers
